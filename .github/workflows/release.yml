@@ -1,0 +1,37 @@
+name: release
+
+# A release of the plugin: on a tag v<version>, the package is built from the tagged files and given to the release of that
+# name, so a person downloads the zip and installs it in KiCad (Plugin and Content Manager, Install from File) with no Python of
+# their own. The tag must be the plugin's own version; the package is built by the same script as everywhere, from the folder's
+# files alone, so the same tag makes the same bytes.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # (the tag and the repository reach the steps as values of the environment, never as text of a script)
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The tag is the plugin's version
+        run: |
+          version=$(python3 -c "import package; print(package.plugin_version())")
+          [ "$TAG" = "v$version" ] || { echo "::error::the tag is $TAG and the plugin's version is $version"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build the package
+        run: python3 package.py --url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/blackstar-router-kicad-$VERSION.zip"
+      - name: Give it to the release
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Blackstar Router for KiCad $VERSION" --verify-tag \
+            --notes "Install: download blackstar-router-kicad-$VERSION.zip, then in KiCad's project window open Plugin and Content Manager and press Install from File…" \
+            "dist/blackstar-router-kicad-$VERSION.zip" "dist/metadata-$VERSION.json"

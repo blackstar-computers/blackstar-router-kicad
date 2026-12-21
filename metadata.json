@@ -1,0 +1,26 @@
+{
+  "$schema": "https://go.kicad.org/pcm/schemas/v1",
+  "name": "Blackstar Router",
+  "description": "Route the open board on router.blackstar.inc and bring the routed copper back into your board.",
+  "description_full": "Adds one button to KiCad's PCB editor: Route this board.\n\nNeeds KiCad 10.0.1 or later with the KiCad API switched on: Preferences > Plugins (the Plugins near the end of the list, not the one under PCB Editor) > Enable KiCad API, then close and reopen the PCB editor.\n\nThe button's window says what is sent and where before anything leaves your computer. Route this board then sends the open board, unsaved edits included, with the project's .kicad_pro and .kicad_dru, to router.blackstar.inc, Blackstar's hosted PCB router, where it is routed and checked by KiCad's own rule check. The window shows the route as it goes. Apply lays the routed copper in your open board, and KiCad's Undo takes it back.\n\nThe service's Terms are shown in the window. Accounts, keys and what they give: https://router.blackstar.inc",
+  "identifier": "inc.blackstar.router",
+  "type": "plugin",
+  "author": {
+    "name": "Blackstar Computers, Inc.",
+    "contact": {
+      "web": "https://router.blackstar.inc"
+    }
+  },
+  "license": "MIT",
+  "resources": {
+    "homepage": "https://router.blackstar.inc"
+  },
+  "versions": [
+    {
+      "version": "0.1.0",
+      "status": "testing",
+      "kicad_version": "10.0.1",
+      "runtime": "ipc"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://go.kicad.org/api/schemas/v1",
+  "identifier": "inc.blackstar.router",
+  "name": "Blackstar Router",
+  "description": "Route the open board on router.blackstar.inc and bring the routed copper back into your board.",
+  "runtime": { "type": "python" },
+  "actions": [
+    {
+      "identifier": "route",
+      "name": "Route this board",
+      "description": "Send the open board to router.blackstar.inc, follow its route, and apply the routed copper.",
+      "show-button": true,
+      "scopes": ["pcb"],
+      "entrypoint": "route.py",
+      "icons-light": ["icons/route-light-16.png", "icons/route-light-24.png", "icons/route-light-32.png", "icons/route-light-48.png", "icons/route-light-64.png"],
+      "icons-dark": ["icons/route-dark-16.png", "icons/route-dark-24.png", "icons/route-dark-32.png", "icons/route-dark-48.png", "icons/route-dark-64.png"]
+    }
+  ]
+}

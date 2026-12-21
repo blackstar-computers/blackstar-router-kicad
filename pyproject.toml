@@ -1,0 +1,44 @@
+[project]
+name = "blackstar-router-kicad"
+version = "0.1.0"
+description = "Blackstar Router for KiCad: route the open board on router.blackstar.inc and bring the routed copper back."
+license = "MIT"
+requires-python = ">=3.9"
+# What KiCad installs into the plugin's own environment is plugins/requirements.txt (wheels only); this file is for the
+# checks (ruff, every module imported, the tests in tests/), which also need kicad-python to import the modules that use it.
+dependencies = []
+
+[dependency-groups]
+dev = ["ruff>=0.11", "kicad-python>=0.9.3,<0.10"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 140
+# KiCad's own Python is what runs the plugin: 3.9 is the oldest kicad-python supports, so the code reads as 3.9.
+target-version = "py39"
+
+[tool.ruff.lint]
+# E and W (pycodestyle; E9: code that doesn't parse), F (pyflakes: an undefined name, an unused import), B (bugbear),
+# I (import order), BLE (`except Exception`, which turns a bug into a default), PLE (pylint's errors), RUF100 (a `# noqa`
+# that silences nothing).
+select = ["E", "W", "F", "B", "I", "BLE", "PLE", "RUF100"]
+
+[tool.ruff.lint.per-file-ignores]
+# The line length is held in the plugin's own code. The tests' boards and sentences are written out whole, one to a line.
+"**/tests/*" = ["E501"]
+
+# What Blackstar's own checks run on this folder where it is developed. The plugin's repository runs .github/workflows/ci.yml,
+# which does the same by its own steps.
+[tool.blackstar.ci]
+groups = ["dev"]
+# The window needs wxPython, which KiCad's own Python brings and CI's doesn't: imported only where KiCad runs the plugin.
+import-skip = { "plugins.route" = "the toolbar button's entry point: it opens the window when imported", "plugins.blackstar_router.app" = "the run and its window: wxPython, which KiCad's own Python brings and CI's doesn't", "plugins.blackstar_router.window" = "the window itself: wxPython, as above", "tests.window_pictures" = "the window drawn in each state: wxPython (CI's Windows job installs it)" }
+# The tests: the client against a stand-in router on this computer, the settings file, and a routed board's copper made as
+# KiCad's items and read back (tests/).
+verify = [
+    ["-m", "unittest", "discover", "-s", "tests", "-t", "."],
+    # The toolbar icons are what make_icons.py draws from the mark (a change to either without the other fails here).
+    ["make_icons.py", "--check"],
+]
