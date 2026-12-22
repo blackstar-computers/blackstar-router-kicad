@@ -50,6 +50,8 @@ class Package(unittest.TestCase):
         theirs = json.loads(_bytes(repo))["versions"][0]
         self.assertEqual(theirs["download_sha256"], hashlib.sha256(_bytes(path)).hexdigest())
         self.assertEqual(theirs["download_size"], os.path.getsize(path))
+        with zipfile.ZipFile(path) as z:
+            self.assertEqual(theirs["install_size"], sum(i.file_size for i in z.infolist()))
         self.assertEqual(theirs["download_url"], "https://example.invalid/p.zip")
 
     def test_a_file_the_package_doesnt_name_fails_the_build(self):

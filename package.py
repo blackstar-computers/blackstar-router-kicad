@@ -27,7 +27,7 @@ CARRIED = re.compile(
     r"^(plugin\.json|route\.py|stackup\.py|requirements\.txt|__init__\.py|blackstar_router/[a-z_]+\.py"
     r"|icons/route-(light|dark)-(16|24|32|48|64)\.png)$"
 )
-# The manager's rules for the metadata (pcm.v1.schema.json).
+# The manager's rules for the metadata (https://go.kicad.org/pcm/schemas/v2).
 IDENTIFIER = re.compile(r"^[a-zA-Z][-a-zA-Z0-9.]{0,98}[a-zA-Z0-9]$")
 VERSION = re.compile(r"^\d{1,4}(\.\d{1,4}(\.\d{1,6})?)?$")
 KICAD_VERSION = re.compile(r"^\d{1,2}(\.\d{1,2}(\.\d{1,2})?)?$")
@@ -128,7 +128,8 @@ def build(out_dir: str, url: str | None) -> tuple[str, str]:
     v = repo["versions"][0]
     v["download_sha256"] = hashlib.sha256(data).hexdigest()
     v["download_size"] = len(data)
-    v["install_size"] = sum(len(b) for n, b in files if n != "metadata.json")
+    # (all of it unpacked, metadata.json too: the official repository's check compares it with the zip)
+    v["install_size"] = sum(len(b) for _, b in files)
     if url:
         v["download_url"] = url
     repo_path = os.path.join(out_dir, f"metadata-{version}.json")

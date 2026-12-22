@@ -67,7 +67,8 @@ By hand instead: copy `plugins/` into KiCad's plugin folder as a folder named `i
 
 ## What it needs
 
-- **KiCad 10.0.1 or later.** The plugin uses KiCad's IPC API (kicad-python), which KiCad 10 runs plugins with.
+- **KiCad 10, from 10.0.1.** The plugin uses KiCad's IPC API (kicad-python), which KiCad 10 runs plugins with. KiCad 11,
+  now a release candidate, is not supported yet: the router reads boards up to KiCad 10's format.
 - **The KiCad API switched on.** Preferences → **Plugins** (the Plugins near the end of the list, not the one under PCB
   Editor) → *Enable KiCad API*, then close and reopen the PCB editor. With the API off, KiCad doesn't load the plugin at
   all, and says nothing.
@@ -174,7 +175,7 @@ Everything KiCad installs is under `plugins/`. The package is `plugins/blackstar
 | File | What it holds |
 |---|---|
 | `app.py` | One press of the button: its state, its thread, and a method for each step. `main()`. |
-| `window.py` | The one window (wxPython): a heading, a few lines, a bar and buttons. The only module that draws. |
+| `window.py` | The one window (wxPython): a heading, a few lines, a bar and buttons. The only module that lays it out. |
 | `opening.py` `sending.py` `following.py` `result.py` `failures.py` | The steps of a run, in order, each a few functions that take the run. |
 | `client.py` | The router's HTTP contract, version 1. Standard library only. |
 | `board.py` | A `.kicad_pcb`'s copper read from its text, and what the router changed. No KiCad needed. |
@@ -183,7 +184,7 @@ Everything KiCad installs is under `plugins/`. The package is `plugins/blackstar
 | `rules.py` `controlled.py` | The project's net classes and rules, and its pairs and impedance-controlled signals. |
 | `stackup.py` `impedance.py` | The board's stackup, and a track's impedance in it. |
 | `restack.py` | The stackup printed and set from a command (`plugins/stackup.py`). |
-| `preview.py` `drawn.py` | The board and its stackup as the window draws them. |
+| `preview.py` `drawn.py` | The board and its stackup as the window draws them, and its cards and mark. |
 | `settings.py` `project.py` | The settings file, and the project's rules files. |
 
 Beside it: `plugins/route.py` is what KiCad runs when the button is pressed, `plugins/stackup.py` is the
@@ -208,8 +209,8 @@ uv run python package.py
 
 Apply has been run in real KiCad 10.0.2, 10.0.4, 10.0.6, 10.0.7 and 10.0.9 on Linux, and an earlier build in 10.0.3 on
 macOS. In 10.0.9 on Ubuntu the whole of it was run as a person meets it: the zip installed through the Plugin and Content
-Manager, the toolbar button, a route, Apply. On Windows the window is drawn in each of its states in CI; the plugin has not
-been run in KiCad there yet.
+Manager, the toolbar button, a route, Apply. The same was run in 10.0.9 on Windows, with Undo and Redo after it; there the
+window is also drawn in each of its states in CI, with the wxPython KiCad 10 carries on Windows.
 
 ## License
 

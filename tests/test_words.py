@@ -162,8 +162,8 @@ class WordsTest(unittest.TestCase):
 
 
 class Heading(unittest.TestCase):
-    """Guards: a heading never holds a word longer than its line (a long board name), whose wrap in wx loses the rest of the
-    heading (measured with a 61-character name: "on router.blackstar.inc?" was gone). Breaks if headings take the name whole."""
+    """Guards: a heading never holds a word longer than its line (a long board name), which would make the window as wide as
+    the name. Breaks if headings take the name whole."""
 
     def test_a_long_name_is_cut_in_its_middle(self):
         name = "JTAG-programmer-FT2232H-rev-C-final-for-fab-2026-12-13-v2.kicad_pcb"

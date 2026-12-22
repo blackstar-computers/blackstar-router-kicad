@@ -44,7 +44,7 @@ class Stackup:
         return sum(c.thickness for c in self.copper) + sum(h for h, _ in self.between)
 
     def signal_layers(self) -> list:
-        """The layers tracks run on: the two outer ones, and every inner one that is no plane."""
+        """The layers a track's impedance is worked out on: the two outer ones, and every inner one that is no plane."""
         last = len(self.copper) - 1
         return [i for i, c in enumerate(self.copper) if i in (0, last) or not c.plane]
 

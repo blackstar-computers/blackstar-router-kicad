@@ -1,8 +1,8 @@
-"""The plugin's one window: a heading, a few lines, a bar and buttons, drawn one state at a time. A state drawn again with only its
-words or its bar's value changed is set in place, so a poll never rebuilds or flickers it. The only module that draws; app.py
-and the steps of a run say what to show. One state, the notice of a board with tracks of its own, also asks a choice among its
-lines: one of a few options, picked before the button is pressed. The notice also lists the board's rules, as a table among
-its lines.
+"""The plugin's one window: a heading, a few lines, a bar and buttons, drawn one state at a time. A state drawn again with
+only its words or its bar's value changed is set in place, so a poll never rebuilds or flickers it. The only module that lays
+out the window (drawn.py holds the drawings in it); app.py and the steps of a run say what to show. One state, the notice of a
+board with tracks of its own, also asks a choice among its lines: one of a few options, picked before the button is pressed.
+The notice also lists the board's rules, as a table among its lines.
 """
 
 from __future__ import annotations
@@ -110,6 +110,28 @@ def _measure(text) -> None:
     text.SetMinSize((max(extent[0], best.width), max(extent[1], best.height)))
 
 
+def _say(text, said: str, width: int) -> None:
+    """Sets a label's words, on as many lines as `width` asks for, and sizes it by them. The lines are broken here, not by wx's own
+    Wrap: in late wxWidgets 3.3 (KiCad 10's on Windows) a label wrapped a second time at the same width is left on one line, and
+    whatever is past its edge is not drawn."""
+    lines: list[str] = []
+    for given in said.split("\n"):
+        if text.GetTextExtent(given)[0] <= width:
+            lines.append(given)
+            continue
+        line = ""
+        for word in given.split(" "):
+            longer = f"{line} {word}" if line else word
+            if line and text.GetTextExtent(longer)[0] > width:
+                lines.append(line)
+                longer = word
+            line = longer
+        lines.append(line)
+    # (the words as written, "&" included: a label given to the constructor or SetLabel takes "&" for a mnemonic)
+    text.SetLabelText("\n".join(lines))
+    _measure(text)
+
+
 class Window(wx.Frame):
     def __init__(self):
         # (kept above KiCad's own window, which is another program's: a window manager otherwise opens it behind the editor the
@@ -192,9 +214,7 @@ class Window(wx.Frame):
                 f = t.GetFont()
                 f.SetPointSize(max(7, f.GetPointSize() - 1))
                 t.SetFont(f)
-            t.SetLabelText(words.body(said))
-            t.Wrap(ASK_WIDTH)
-            _measure(t)
+            _say(t, words.body(said), ASK_WIDTH)
             return t
 
         if link:
@@ -214,7 +234,6 @@ class Window(wx.Frame):
         """One line of words: "plain"; "small", quieter by size alone, in the text's own colour (the system's grey is the colour
         of a switched-off control, and the agreement line, which binds the person, is one of these); "quiet", small and in a
         card's quieter colour, for what only labels something beside it; "title", a card's first line, in bold."""
-        # (the words as written, "&" included: a label given to the constructor or SetLabel takes "&" for a mnemonic)
         t = wx.StaticText(parent, label="")
         f = t.GetFont()
         if kind in ("small", "quiet"):
@@ -230,9 +249,7 @@ class Window(wx.Frame):
             t.SetFont(f)
         if kind == "quiet":
             t.SetForegroundColour(drawn.Palette(parent).quiet)
-        t.SetLabelText(words.body(said))
-        t.Wrap(width)
-        _measure(t)
+        _say(t, words.body(said), width)
         return t
 
     def _table(self, parent, header: tuple, rows: tuple, most: int = TABLE_ROWS):
@@ -363,21 +380,17 @@ class Window(wx.Frame):
         """After a pick among a choice's options: each board's drawing and its line are drawn for the pick as it now stands."""
         for picture, line, caption, mode, width in self._boards:
             picture.Refresh()
-            line.SetLabelText(words.body(caption(mode())))
-            line.Wrap(width)
-            self._level(line, caption, width)
+            self._level(line, caption, mode(), width)
         self.panel.Layout()
 
-    def _level(self, line, caption, width: int):
-        """Sizes a drawing's line as tall as the longest of what it says for any pick, so a pick never moves what is under it."""
-        now, tallest = line.GetLabel(), 0
-        for mode in ("keep", "afresh"):
-            line.SetLabelText(words.body(caption(mode)))
-            line.Wrap(width)
-            _measure(line)
-            tallest = max(tallest, line.GetMinSize().height)
-        line.SetLabelText(now)
-        line.SetMinSize((width, tallest))
+    def _level(self, line, caption, now: str, width: int):
+        """Sets a drawing's line to what it says for the pick `now`, as tall as the longest of what it says for any pick, so a pick
+        never moves what is under it."""
+        widest, tallest = width, 0
+        for mode in ("keep", "afresh", now):
+            _say(line, words.body(caption(mode)), width)
+            widest, tallest = max(widest, line.GetMinSize().width), max(tallest, line.GetMinSize().height)
+        line.SetMinSize((widest, tallest))
 
     def _stack(self, parent, box, lines: list, width: int, inset: int, top: bool = False, stretch: bool = False):
         """A state's lines, or a card's or a column's, one under the other in `box`, each `inset` from its sides and wrapped at
@@ -427,8 +440,8 @@ class Window(wx.Frame):
                 _, picture, mode, caption = line
                 drawing = drawn.BoardPicture(parent, picture, mode, (width, self._tall))
                 add(drawing, 10)
-                said = self._text(parent, caption(mode()), "small", width)
-                self._level(said, caption, width)
+                said = self._text(parent, "", "small", width)
+                self._level(said, caption, mode(), width)
                 add(said, 8)
                 self._boards.append((drawing, said, caption, mode, width))
             elif kind == "card":
@@ -492,9 +505,7 @@ class Window(wx.Frame):
             self._drawn = state
             heights = [label.GetMinSize().height for label in self._lines]
             for label, line in zip(self._lines, lines):
-                label.SetLabelText(words.body(line[1] if isinstance(line, tuple) else line))
-                label.Wrap(WIDTH)
-                _measure(label)
+                _say(label, words.body(line[1] if isinstance(line, tuple) else line), WIDTH)
             if self._bar is not None and value is not None:
                 self._bar.SetValue(value)
             self.panel.Layout()
@@ -558,7 +569,7 @@ class Window(wx.Frame):
         if any(_kind(line) == "columns" and len(line) == 2 for line in lines):
             width = sum(COLUMNS) + COLUMN_GAP
         # (the mark, then the heading beside it. A word longer than a heading's line, a long board name, is cut in its middle:
-        # wx's wrap loses what follows one, measured with a 61-character file name. The body's lines say the whole name)
+        # it has no line it fits on. The body's lines say the whole name)
         mark = drawn.Mark(self.panel)
         h = wx.StaticText(self.panel, label="")
         font = h.GetFont()
@@ -567,9 +578,7 @@ class Window(wx.Frame):
         h.SetFont(font)
         # (the words set after the font, so the heading is measured in it: set before, GTK sometimes kept the plain font's width
         # and cut the heading's last letter, seen once in the dark theme)
-        h.SetLabelText(words.heading(heading))
-        h.Wrap(width - drawn.Mark.SIZE - 12)
-        _measure(h)
+        _say(h, words.heading(heading), width - drawn.Mark.SIZE - 12)
         over = wx.BoxSizer(wx.HORIZONTAL)
         over.Add(mark, 0, wx.RIGHT, 12)
         over.Add(h, 0, wx.ALIGN_CENTER_VERTICAL)

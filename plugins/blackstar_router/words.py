@@ -262,7 +262,7 @@ SKIPPED_FIX = {
 
 
 # The longest word a heading, or a line of the window's body, keeps whole (characters): a longer one, a long file name, keeps its
-# start and its end (wx's wrap loses whatever follows a word longer than its line).
+# start and its end, so it never makes the window wider.
 HEADING_WORD = 40
 LINE_WORD = 72
 

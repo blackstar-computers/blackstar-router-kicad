@@ -1,6 +1,6 @@
 [project]
 name = "blackstar-router-kicad"
-version = "0.2.0"
+version = "0.2.1"
 description = "Blackstar Router for KiCad: route the open board on router.blackstar.inc and bring the routed copper back."
 license = "MIT"
 requires-python = ">=3.9"

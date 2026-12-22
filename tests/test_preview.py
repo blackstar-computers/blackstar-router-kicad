@@ -152,7 +152,8 @@ class Drawing(unittest.TestCase):
         self.assertEqual(len(cards), 2)
         drawings = [c for c in cards[0].children if isinstance(c, drawn.BoardPicture)]
         self.assertEqual(len(drawings), 1)
-        said = [c.label for c in cards[0].children if c.label]
+        # (a line's own breaks are the window's to place)
+        said = [c.label.replace("\n", " ") for c in cards[0].children if c.label]
         self.assertEqual(said[:2], ["The board's own routes", words.routes_line(2, 1, "keep")])
         self.assertEqual([c.label for c in cards[1].children if c.label][:3], ["Rules in b.kicad_pro (mm)", "Net class", "Nets"])
         # (the pick: told, and the line under the drawing says the new pick's words, in place)
@@ -160,7 +161,7 @@ class Drawing(unittest.TestCase):
         before = list(w.panel.children)
         radios[1].pick()
         self.assertEqual(picked["routing"], "afresh")
-        self.assertIn(words.routes_line(2, 1, "afresh"), [c.label for c in cards[0].children])
+        self.assertIn(words.routes_line(2, 1, "afresh"), [c.label.replace("\n", " ") for c in cards[0].children])
         self.assertEqual(w.panel.children, before)
         # (a screen too short for them: the cards' pane is that much shorter and scrolls, the buttons stay in sight)
         self.assertEqual(pane.GetMinSize().height, 540)

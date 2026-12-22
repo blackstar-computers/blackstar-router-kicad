@@ -1,8 +1,8 @@
 {
-  "$schema": "https://go.kicad.org/pcm/schemas/v1",
+  "$schema": "https://go.kicad.org/pcm/schemas/v2",
   "name": "Blackstar Router",
   "description": "Route the open board on router.blackstar.inc and bring the routed copper back into your board.",
-  "description_full": "Adds one button to KiCad's PCB editor: Route this board.\n\nNeeds KiCad 10.0.1 or later with the KiCad API switched on: Preferences > Plugins (the Plugins near the end of the list, not the one under PCB Editor) > Enable KiCad API, then close and reopen the PCB editor.\n\nThe button's window says what is sent and where before anything leaves your computer. Route this board then sends the open board, unsaved edits included, with the project's .kicad_pro and .kicad_dru, to router.blackstar.inc, Blackstar's hosted PCB router, where it is routed and checked by KiCad's own rule check. The window shows the route as it goes. Apply lays the routed copper in your open board, and KiCad's Undo takes it back.\n\nThe service's Terms are shown in the window. Accounts, keys and what they give: https://router.blackstar.inc",
+  "description_full": "Adds one button to KiCad's PCB editor: Route this board.\n\nNeeds KiCad 10 (10.0.1 or later) with the KiCad API switched on: Preferences > Plugins (the Plugins near the end of the list, not the one under PCB Editor) > Enable KiCad API, then close and reopen the PCB editor.\n\nThe button's window says what is sent and where before anything leaves your computer. Route this board then sends the open board, unsaved edits included, with the project's .kicad_pro and .kicad_dru, to router.blackstar.inc, Blackstar's hosted PCB router, where it is routed and checked by KiCad's own rule check. The window shows the route as it goes. Apply lays the routed copper in your open board, and KiCad's Undo takes it back.\n\nThe service's Terms are shown in the window. Accounts, keys and what they give: https://router.blackstar.inc",
   "identifier": "inc.blackstar.router",
   "type": "plugin",
   "author": {
@@ -13,13 +13,17 @@
   },
   "license": "MIT",
   "resources": {
-    "homepage": "https://router.blackstar.inc"
+    "homepage": "https://router.blackstar.inc",
+    "repository": "https://github.com/blackstar-computers/blackstar-router-kicad",
+    "issues": "https://github.com/blackstar-computers/blackstar-router-kicad/issues"
   },
+  "tags": ["autorouter", "pcb", "routing"],
   "versions": [
     {
-      "version": "0.2.0",
-      "status": "testing",
+      "version": "0.2.1",
+      "status": "stable",
       "kicad_version": "10.0.1",
+      "kicad_version_max": "10.0",
       "runtime": "ipc"
     }
   ]

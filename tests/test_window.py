@@ -18,6 +18,7 @@ from tests import fake_wx
 
 fake_wx.install()
 app = importlib.import_module("plugins.blackstar_router.app")
+window = importlib.import_module("plugins.blackstar_router.window")
 words = importlib.import_module("plugins.blackstar_router.words")
 
 
@@ -66,6 +67,20 @@ class Drawing(unittest.TestCase):
         w.show("Routed", ["all 40, none left open"], [("Apply to board", nothing), ("Don't apply", nothing)])
         w.show("Applied", ["Laid 40 tracks."], [("Close", nothing)])
         self.assertEqual(texts(w)[:2], ["Applied", "Laid 40 tracks."])
+
+    def test_words_set_in_place_take_the_lines_they_need(self):
+        # (the breaks are the plugin's own: late wxWidgets 3.3's Wrap does nothing for a label wrapped at that width before, and what
+        # is past the label's edge is not drawn)
+        w = self.w
+        long = "Every one of these words is still to be read once the line is longer than the window is wide."
+        w.show("Routing b.kicad_pcb", ["Short."], [("Cancel", nothing)], gauge=0.25)
+        line = next(c for c in w.panel.children if c.label == "Short.")
+        for said in (long, "Short.", long):
+            w.show("Routing b.kicad_pcb", [said], [("Cancel", nothing)], gauge=0.25)
+            self.assertFalse(line.destroyed)
+            self.assertEqual(line.label.replace("\n", " "), said)
+            self.assertLessEqual(max(line.GetTextExtent(part)[0] for part in line.label.split("\n")), window.WIDTH)
+        self.assertEqual(line.GetMinSize().height, 2 * 19)
 
     def test_after_a_question_return_presses_the_main_button(self):
         # (the key step, answered or cancelled: the keyboard goes back to "Route this board", not to the button that asked)
