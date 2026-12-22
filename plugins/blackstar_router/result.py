@@ -10,7 +10,7 @@ import webbrowser
 from . import apply as applying
 from . import board as boards
 from . import client as router
-from . import words
+from . import preview, words
 from .client import Cancelled, RouterError
 from .failures import APPLY_REFUSED, APPLY_UNKNOWN, BOARD_CHANGED, FAILED_HEADINGS, UNCHANGED
 from .following import STEP_SHOWN_AFTER_S
@@ -27,7 +27,7 @@ def show(run, st: dict):
             return run.finish()
         run.routing = "afresh"
         # (a send as any other: its notice first, a Terms change handled: _send_board)
-        if not run._send_board(run.rules):
+        if not run._send_board():
             return run.finish()
         again = run._follow()
         return None if again is None else run._result(again)
@@ -62,7 +62,13 @@ def show(run, st: dict):
             webbrowser.open(run.link)
     # (a board whose own tracks and vias the router kept, every one: Apply adds to them, and its line says so, never "replaces")
     kept = bool(sent.tracks or sent.vias) and not (ch.remove_tracks or ch.remove_vias)
-    lines = [*lines, applies(ch, kept)]
+    lines = [*words.figures(lines), applies(ch, kept)]
+    # (the routed board drawn over the result's words: what the router laid in colour, the board's own that stay in grey)
+    drawing = preview.routed(run.picture, sent, ch)
+    if drawing is not None:
+        stays = bool(drawing.tracks or drawing.vias)
+        said = words.laid_line(drawing.track_count, drawing.via_count, stays)
+        lines = [("board", drawing, lambda: "result", lambda _mode: said), *lines]
     shown_heading, shown = heading, lines
     while True:
         pick = run.choose(shown_heading, shown, [("Apply to board", "apply"), ("Open the result page", "page"), ("Don't apply", "close")])

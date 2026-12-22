@@ -1,6 +1,6 @@
 [project]
 name = "blackstar-router-kicad"
-version = "0.1.0"
+version = "0.2.0"
 description = "Blackstar Router for KiCad: route the open board on router.blackstar.inc and bring the routed copper back."
 license = "MIT"
 requires-python = ">=3.9"
@@ -34,7 +34,7 @@ select = ["E", "W", "F", "B", "I", "BLE", "PLE", "RUF100"]
 [tool.blackstar.ci]
 groups = ["dev"]
 # The window needs wxPython, which KiCad's own Python brings and CI's doesn't: imported only where KiCad runs the plugin.
-import-skip = { "plugins.route" = "the toolbar button's entry point: it opens the window when imported", "plugins.blackstar_router.app" = "the run and its window: wxPython, which KiCad's own Python brings and CI's doesn't", "plugins.blackstar_router.window" = "the window itself: wxPython, as above", "tests.window_pictures" = "the window drawn in each state: wxPython (CI's Windows job installs it)" }
+import-skip = { "plugins.route" = "the toolbar button's entry point: it opens the window when imported", "plugins.blackstar_router.app" = "the run and its window: wxPython, which KiCad's own Python brings and CI's doesn't", "plugins.blackstar_router.window" = "the window itself: wxPython, as above", "plugins.blackstar_router.drawn" = "what the window draws itself: wxPython, as above", "tests.window_pictures" = "the window drawn in each state: wxPython (CI's Windows job installs it)" }
 # The tests: the client against a stand-in router on this computer, the settings file, and a routed board's copper made as
 # KiCad's items and read back (tests/).
 verify = [

@@ -12,13 +12,18 @@ folder, with the checks' environment.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import importlib.util
+import json
+import os
+import threading
 import time
 import types
 import unittest
+from unittest import mock
 
-from tests import fake_wx
+from tests import fake_wx, test_controlled
 
 # (a stand-in wx where none is installed, as in the checks' environment; the Windows runner has the real one. Either way the
 # window class is never made here, and each run's ui() calls at once on its own thread: run_with)
@@ -29,6 +34,11 @@ router = importlib.import_module("plugins.blackstar_router.client")
 # (the modules the run's steps read their words and boards from: a test stands in for one of their functions there)
 words = importlib.import_module("plugins.blackstar_router.words")
 boards = importlib.import_module("plugins.blackstar_router.board")
+controlled = importlib.import_module("plugins.blackstar_router.controlled")
+opening = importlib.import_module("plugins.blackstar_router.opening")
+rules = importlib.import_module("plugins.blackstar_router.rules")
+sending = importlib.import_module("plugins.blackstar_router.sending")
+stackup = importlib.import_module("plugins.blackstar_router.stackup")
 RouterError, Terms = router.RouterError, router.Terms
 
 
@@ -89,6 +99,9 @@ def run_with(script):
     run._connect = lambda: None
     run._client = Client
     run._project_files = lambda: []
+    run._project_rules = lambda files: None
+    run._picture = lambda: None
+    run._signals = lambda: (None, None)
     run._has_copper = lambda: False
     run._board_file = lambda: ("b.kicad_pcb", b"(kicad_pcb)")
     return run, w, saved
@@ -124,7 +137,7 @@ class NothingToLay(unittest.TestCase):
         run, w, _ = run_with(["Route everything afresh", "Don't apply"])
         noticed, sent = [], []
         run._notice = lambda terms, full: noticed.append(full) or True
-        run._read_for_send = lambda rules: ([("b.kicad_pcb", b"(kicad_pcb)")], 11)
+        run._read_for_send = lambda: ([("b.kicad_pcb", b"(kicad_pcb)")], 11)
         run._send = lambda files, size: sent.append(run.routing)
         run._follow = lambda: {"result": {"made": 40, "open": 0, "rule_errors": 0}}
         run.terms = types.SimpleNamespace(version="2026-12-13")
@@ -178,8 +191,6 @@ class KeepOrAfresh(unittest.TestCase):
 
     def test_a_track_or_a_via_is_copper_and_a_kicad_that_cant_say_counts_as_yes(self):
         from kipy.errors import ApiError
-
-        opening = importlib.import_module("plugins.blackstar_router.opening")
 
         def gone():
             raise ApiError("no answer")
@@ -344,6 +355,155 @@ class ApplyPath(unittest.TestCase):
 
 
 
+class ChangedMeanwhile(unittest.TestCase):
+    """Guards that what is sent is what the window says: the project's rules and the stackup read again once KiCad's Board Setup,
+    opened from the stackup's card, is closed, and at the press of Route (the person or an agent may have changed them since).
+    Breaks if a board is routed by rules it no longer has, or at widths worked out for a stackup it no longer has, or the picks
+    are lost on the way."""
+
+    def begin(self, script, thickness):
+        """A run whose board's stackup has each of `thickness` in turn under its top layer, one for each read; and, as the
+        notice came up each time, that thickness, its first line and the USB pair's track."""
+        run, w, _ = run_with(script)
+        run.project_rules = test_controlled.read()
+        run._project_rules = lambda files: run.project_rules
+        found = controlled.find(run.project_rules)
+
+        def signals():
+            mm = thickness.pop(0)
+            return stackup.read(test_controlled.text(test_controlled.OWN.replace("(thickness 0.1)", f"(thickness {mm / 2})"))), found
+
+        run._signals = signals
+        run.stack, run.found = signals()
+        seen, shown = [], w.show
+
+        def show(heading, lines, buttons, **kw):
+            cards = [line for column in lines[-3][1] for line in column] if lines[-3][0] == "columns" else []
+            inner = [line for card in cards for line in card[1]]
+            rows = next(line for line in inner if line[0] == "picks")
+            i = next(n for n, row in enumerate(rows[2]) if row[0].startswith("USB"))
+            seen.append((run.stack.between[0][0], lines[0] == words.CHANGED, rows[2][i][3], rows[2][i][4](90)[0]))
+            if w.script[0] == "link":
+                w.script.pop(0)
+                rows[3](i, 90)
+                next(line for line in inner if line[0] == "link")[2]()
+            else:
+                rows[3](i, 90)
+                shown(heading, lines, buttons, **kw)
+
+        w.show = show
+        return run, w, seen
+
+    def test_after_board_setup_the_new_stackup_is_shown_with_the_picks_kept(self):
+        run, _, seen = self.begin(["link", "Route this board"], [0.2, 0.1, 0.1])
+        run._board_setup = lambda: True
+        self.assertTrue(run._notice(terms("2026-12-13"), full=True))
+        self.assertEqual([x[:3] for x in seen], [(0.2, False, None), (0.1, False, 90)])
+        self.assertNotEqual(seen[0][3], seen[1][3])
+        self.assertEqual([ohms for _, ohms in run.impedances], [90])
+
+    def test_changed_while_the_notice_was_up_it_is_shown_again_before_anything_is_sent(self):
+        run, _, seen = self.begin(["Route this board", "Route this board"], [0.2, 0.1, 0.1])
+        self.assertTrue(run._notice(terms("2026-12-13"), full=True))
+        self.assertEqual([x[:3] for x in seen], [(0.2, False, None), (0.1, True, 90)])
+
+    def test_rules_saved_while_the_notice_was_up_are_shown_and_are_the_ones_sent(self):
+        run, w, _ = run_with(["Route this board", "Route this board"])
+
+        def project(mm, plots):
+            design = {"design_settings": {"rules": {"min_track_width": mm}}}
+            return [("b.kicad_pro", json.dumps({"board": design, "pcbnew": {"last_paths": {"plot": plots}}}).encode())]
+
+        # (the last save changes no rule: sent as it is, and not said to be a change)
+        old, new = project(0.13, ""), project(0.12, "gerbers/")
+        files = [old, project(0.12, ""), new]
+        run._project_files = lambda: files.pop(0)
+        run._project_rules = lambda files: rules.read(files[0][1], None, [])
+        opening.read_project(run)
+        seen, shown = [], w.show
+
+        def show(heading, lines, buttons, **kw):
+            said = str(lines)
+            seen.append((lines[0] == words.CHANGED, "track 0.13" in said, "track 0.12" in said))
+            shown(heading, lines, buttons, **kw)
+
+        w.show = show
+        self.assertTrue(run._notice(terms("2026-12-13"), full=True))
+        self.assertEqual(seen, [(False, True, False), (True, False, True)])
+        run.terms = terms("2026-12-13")
+        self.assertEqual(run._read_for_send()[0][1:], new)
+
+    def test_a_pick_outlives_a_press_whose_signals_couldnt_be_read(self):
+        run, _, _ = self.begin(["Route this board"], [0.2])
+        both = (run.stack, run.found)
+        group = next(g for g in run.found.groups if g.label.startswith("USB"))
+        run.impedances = [(group, 90)]
+        answers = [(None, None), both, both]
+        run._signals = lambda: answers.pop(0)
+        readable, run._project_rules = run.project_rules, lambda files: None
+        sent = []
+
+        def choose(heading, lines, options, **kw):
+            sent.append(str(lines).count("'picks'"))
+            if len(sent) == 2:
+                self.assertEqual((run.found, sending.with_impedances(run)), (None, run.rules))
+                run._project_rules = lambda files: readable
+            return "go"
+
+        run.choose = choose
+        self.assertTrue(run._notice(terms("2026-12-13"), full=True))
+        self.assertEqual((sent, [ohms for _, ohms in run.impedances]), ([1, 0, 1], [90]))
+
+    def test_after_board_setup_it_says_when_its_rules_are_sent(self):
+        run, w, _ = self.begin(["link", "Cancel"], [0.2, 0.2])
+        run._board_setup = lambda: True
+        self.assertFalse(run._notice(terms("2026-12-13"), full=True))
+        self.assertIn(words.RULES_SAVED, str(w.lines))
+
+    def test_kicad_that_doesnt_open_it_is_said_with_the_way_there(self):
+        run, _, _ = self.begin(["link", "Cancel"], [0.2, 0.2])
+        run._board_setup = lambda: False
+        self.assertFalse(run._notice(terms("2026-12-13"), full=True))
+        self.assertIn("File, Board Setup, Physical Stackup", words.stackup_list(run.stack, print, run.setup_opened is False)[-1][1])
+
+
+class BoardSetup(unittest.TestCase):
+    """Guards that KiCad's Board Setup opens once from the plugin's link, however long the person takes in it. Breaks if the
+    request is sent again while it is unanswered, as kicad-python's socket does after a minute: KiCad 10.0.9 then opened Board
+    Setup a second time as the first was closed."""
+
+    def test_the_request_is_sent_once_however_long_it_goes_unanswered(self):
+        import pynng
+        from kipy.kicad import KiCadClient
+        from kipy.proto.common import ApiRequest, ApiResponse, ApiStatusCode
+        from kipy.proto.common.commands.editor_commands_pb2 import RunActionResponse
+
+        asked, address = [], "inproc://blackstar-router-board-setup"
+
+        def kicad(socket):
+            asked.append(ApiRequest.FromString(socket.recv()))
+            answer = ApiResponse()
+            answer.status.status = ApiStatusCode.AS_OK
+            answer.message.Pack(RunActionResponse(status=opening.ACTION_RAN))
+            socket.send(answer.SerializeToString())
+
+        run, _, _ = run_with([])
+        run.w.Hide = run.w.Show = run.w.Raise = lambda: None
+        waits, send = [], KiCadClient.send
+
+        def sent(client, *command):
+            waits.append(client._conn.resend_time)
+            return send(client, *command)
+
+        with pynng.Rep0(listen=address, recv_timeout=5000) as socket:
+            thread = threading.Thread(target=kicad, args=(socket,))
+            thread.start()
+            with mock.patch.dict(os.environ, {"KICAD_API_SOCKET": address}), mock.patch.object(KiCadClient, "send", sent):
+                self.assertTrue(opening.board_setup(run))
+            thread.join()
+        self.assertEqual((len(asked), waits), (1, [opening.SETUP_WAIT_MS]))
+
+
 class ReadAtThePress(unittest.TestCase):
     """Guards: the board sent is the board as it is when Route is pressed, never as it was when the notice came up. Breaks if
     the board's text is read before the notice (an edit made while the notice is on screen would not be sent, and Apply would
@@ -455,6 +615,54 @@ class SteadyWait(unittest.TestCase):
         finally:
             time.monotonic = real
         self.assertEqual([d[0] for d in drawn], ["Starting…", "Reading the board.", "40 connections still open · 0 of 40 laid"])
+
+
+class WaysOn(unittest.TestCase):
+    """Guards the three places a person is handed the way on instead of being left to find it: a day's routes used up, where
+    signing up gives more, links to the key page; a board that is routing can be watched on its page; and the key step opens
+    on a link to the page the key is copied from. Breaks if the link shows where signing in changes nothing (an account's own
+    day), goes anywhere but the router's own key page, or the watch button shows before the board has a page."""
+
+    def refused(self, sign_in, key=None, key_page="https://router.blackstar.inc/key"):
+        run, w, _ = run_with(["Close"])
+        if key:
+            run.settings.key, run.settings.key_host = key, run.host
+        run.terms = dataclasses.replace(terms("2026-12-13"), key_page=key_page)
+        links = []
+        show = w.show
+        w.show = lambda heading, lines, buttons, **kw: (links.append(kw.get("link")), show(heading, lines, buttons, **kw))
+        run.failed(RouterError("day-used", "You have used today's free board. Sign in with Google to route up to 50 a day.", sign_in=sign_in))
+        return links[0]
+
+    def test_a_used_up_day_links_to_signing_up_where_that_gives_more(self):
+        self.assertEqual(self.refused(True), ("Sign up for more free routes a day", "https://router.blackstar.inc/key"))
+        # (an account's own day: signing in changes nothing, and the router does not say it would)
+        self.assertIsNone(self.refused(False, key="brk_" + "a" * 40))
+        # (an address that is not the router's own is never opened: the router's key page instead)
+        self.assertEqual(self.refused(True, key_page="https://elsewhere.example/key")[1], "https://router.blackstar.inc/key")
+
+    def test_a_routing_board_can_be_watched_once_it_has_its_page(self):
+        run, w, _ = run_with([])
+        drawn = []
+        w.show = lambda heading, lines, buttons, **kw: drawn.append([label for label, _ in buttons])
+        run._wait("sending", ["Sending the board…"], 0.5, at_once=True)
+        run.link = "https://router.blackstar.inc/r/abc"
+        run._wait("phase:routing", ["40 connections still open"], 0.1, at_once=True)
+        # (Cancel first, so it keeps its place when the second button comes)
+        self.assertEqual(drawn, [["Cancel"], ["Cancel", "Watch it live"]])
+
+    def test_the_key_step_opens_on_a_link_to_the_key_page(self):
+        run, w, _ = run_with([])
+        asked = []
+        w.ask = lambda message, title, **kw: (asked.append((message, title, kw)), "brk_" + "b" * 40)[1]
+        saved = []
+        run._save = lambda: saved.append(run.settings.key)
+        run._ask_key(dataclasses.replace(terms("2026-12-13"), key_page="https://router.blackstar.inc/key"))
+        message, title, kw = asked[0]
+        self.assertEqual(kw["link"], ("Get your key at router.blackstar.inc/key", "https://router.blackstar.inc/key"))
+        self.assertEqual((title, message), ("Your key", words.KEY_ASK))
+        self.assertIn("sent only to the router", kw["small"])
+        self.assertEqual(saved, ["brk_" + "b" * 40])
 
 
 if __name__ == "__main__":

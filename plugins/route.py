@@ -6,6 +6,9 @@ import sys
 
 # (the plugin writes no file of its own but its settings: not even Python's compiled copies of its modules into its folder)
 sys.dont_write_bytecode = True
+# (GTK 3 otherwise draws a scroll bar only while a pane is being scrolled: the window's list of a project's many net classes
+# then gave no sign of the rows under it. For this process alone, and only where nothing set it already)
+os.environ.setdefault("GTK_OVERLAY_SCROLLING", "0")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 if importlib.util.find_spec("wx") is None:

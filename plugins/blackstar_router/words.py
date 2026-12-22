@@ -190,8 +190,8 @@ def result(r: dict) -> "tuple[str, list[Line]]":
 # The notice's choice on a board that has tracks or vias of its own, (words, the router's name for it as a start's
 # options.routing), the router's default first: what it keeps, and what it lays.
 ROUTING_CHOICES = [
-    ("Keep the board's routes, and lay only what is still open", "keep"),
-    ("Route everything afresh, removing its tracks and vias", "afresh"),
+    ("Keep the board's routes", "keep"),
+    ("Route everything afresh", "afresh"),
 ]
 
 # What Apply does, said with every result beside the Apply button, as the routed board makes it (Change.undo_steps): the copper in one
@@ -317,6 +317,205 @@ def sends(name: str, sent: list, skipped: list) -> list:
     for file, why in skipped:
         fix = SKIPPED_FIX.get(why, "")
         lines.append(f"{file} isn't sent: it is {why}, so the board is routed and checked without its rules.{fix}")
+    return lines
+
+
+# A refusal that signing in lifts carries this link, to the person's key page: they sign in there and copy a key. (No count
+# of boards here: how many an account routes a day is the service's to say, and its own sentence over the link says it.)
+SIGN_UP = "Sign up for more free routes a day"
+# The wait's second button once the board has its page on the router, where the route is drawn as it is laid.
+WATCH = "Watch it live"
+# The key step: the link to the person's key page (its address shown, as they will see it in their browser), what to do
+# there, and, quieter, where the key is kept.
+KEY_ASK = "Sign in with Google there, copy your key, and paste it here:"
+KEY_KEPT = (
+    "It is kept in KiCad's settings for this plugin, readable by you only, and sent only to the router. "
+    "Leave it empty to route as a visitor."
+)
+
+
+def key_link(page: str) -> "tuple[str, str]":
+    """The key step's link: (its words, with the page's address as a person reads one, and the address)."""
+    shown = page.split("://", 1)[-1].rstrip("/")
+    return (f"Get your key at {shown}", page)
+
+
+def figures(lines: list) -> list:
+    """A result's lines (result) with its two counts, the connections made and the rule errors added, as two cards side by side:
+    each count drawn large over what it counts, its quieter lines under it. The lines that follow stay as they are; lines
+    that don't open with two such counts are given back unchanged."""
+    groups: list = []
+    for line in lines:
+        if isinstance(line, tuple) and groups:
+            groups[-1].append(line)
+        else:
+            groups.append([line])
+    if len(groups) < 2 or any(not isinstance(g[0], str) or not g[0][:1].isdigit() for g in groups[:2]):
+        return lines
+    cards = []
+    for i, group in enumerate(groups[:2]):
+        count, what = group[0].split(" ", 1)
+        cards.append([("card", [("figure", count, bool(i) and count != "0"), what, *(("quiet", line[1]) for line in group[1:])])])
+    return [("columns", cards, "even"), *(line for group in groups[2:] for line in group)]
+
+
+def routes_line(tracks: int, vias: int, mode: str, locked: int = 0) -> str:
+    """The line under the board's drawing in the notice: what becomes of the board's own tracks and vias for the pick as it
+    stands ("keep" or "afresh"), in as many words either way so the window keeps its size at a pick; or that it has none."""
+    if not tracks and not vias:
+        return "No tracks or vias yet: the router lays every connection."
+    own = f"{counted(tracks, 'track', 'tracks')} and {counted(vias, 'via', 'vias')}"
+    if mode == "afresh":
+        # (KiCad's lock keeps nothing here: a person who locked tracks to protect them is told before they are gone)
+        too = f", {num(locked)} locked {'one' if locked == 1 else 'ones'} too," if locked else ""
+        return f"Greyed: its {own}{too} are removed, and the router lays every connection again."
+    return f"In colour: its {own} stay as they are, and the router lays only what is still open."
+
+
+def laid_line(tracks: int, vias: int, kept: bool) -> str:
+    """The line under a result's drawing: what is in colour, and what the grey under it is where the board kept routes."""
+    laid = f"In colour: the {counted(tracks, 'track', 'tracks')} and {counted(vias, 'via', 'vias')} the router laid."
+    return f"{laid} In grey: the board's own, kept." if kept else laid
+
+
+def mm(v: float) -> str:
+    """A size in millimetres as a person writes one: 0.15, 0.5, 0."""
+    return f"{v:.4f}".rstrip("0").rstrip(".")
+
+
+# The longest net class name a row of the rules' list keeps whole (characters): a longer one keeps its start and its end.
+CLASS_NAME = 20
+
+
+def ohms_text(v: float) -> str:
+    return f"{v:.0f} Ω"
+
+
+# What a row of the impedances picks where the person leaves it: its tracks are laid by the rules, as every other.
+BY_RULES = "by the rules"
+BY_RULES_TIP = "By the board's rules; the impedance is the top layer's."
+OUT_OF_REACH = "Out of reach"
+
+
+def signals_label(g) -> str:
+    """A group of controlled signals by its name and how many: "USB · 2 pairs", "RF50 · 26 nets", "Lane0"."""
+    name = g.label if len(g.label) <= CLASS_NAME else f"{g.label[:CLASS_NAME - 10]}…{g.label[-9:]}"
+    return name if len(g.nets) == 1 else f"{name} · {num(len(g.nets))} {'pairs' if g.pair else 'nets'}"
+
+
+def ohms_options(g, now: Optional[float], offered: tuple) -> list:
+    """The impedances a group's row offers, (words, ohms): first what it comes to by the rules (`now`, None where that can't be
+    told), which leaves it to them; then the others, the one its class names and the one its interface usually has said so."""
+    known = {g.usual: "usual", g.declared: "its class"}
+    values = sorted({*offered, *(v for v in known if v)})
+    kept = f"{ohms_text(now)} ({BY_RULES})" if now else BY_RULES.capitalize()
+    return [(kept, None), *((f"{ohms_text(v)} ({known[v]})" if v in known else ohms_text(v), v) for v in values)]
+
+
+def laid_text(sizes: dict) -> str:
+    """The track and gap a picked impedance is laid at, on the first layer that reaches it."""
+    if not sizes:
+        return OUT_OF_REACH
+    width, gap = next(iter(sizes.values()))
+    return mm(width) if gap is None else f"{mm(width)} / {mm(gap)}"
+
+
+def laid_tip(sizes: dict, layers: list, least: float) -> str:
+    """The same for every layer, on hovering it, and the layers its tracks are kept off; or why no layer reaches it."""
+    if not sizes:
+        return f"No layer gives this with a track between the board's {mm(least)} mm minimum and the widest worth routing."
+    said = [f"{layer}: {mm(w)} mm" + (f", {mm(gap)} mm apart" if gap is not None else "") for layer, (w, gap) in sizes.items()]
+    others = [layer for layer in layers if layer not in sizes]
+    return "\n".join([*said, *([f"No tracks on {', '.join(others)}"] if others else [])])
+
+
+def controlled_list(found, picks: tuple, copper: bool = False, custom_sizes: bool = False) -> list:
+    """The card of the board's controlled signals: its rows (`picks`: the window's line for them, or () where there are none),
+    what becomes of a pick, and the nets that look like a pair and are none to KiCad. `copper`: the board has tracks of its own;
+    `custom_sizes`: its custom rules set widths or gaps, which the figures don't know."""
+    lines: list = [("title", "Differential pairs and impedance")]
+    if picks:
+        lines += [picks, ("quiet", " ".join([
+            "A pick sets these signals' track, gap and layers for this route, not in your project.",
+            *(["Signals with tracks or vias you keep stay at the board's rules."] if copper else []),
+            "Figures are estimates from the stackup" + (", without your custom rules." if custom_sizes else "."),
+        ]))]
+    elif not found.not_paired:
+        lines.append(("quiet", "None found. KiCad pairs two nets whose names end in P and N, or in + and −."))
+    if found.not_paired:
+        p, n = (x.rsplit("/", 1)[-1] for x in found.not_paired[0])
+        more = len(found.not_paired) - 1
+        others = f" (and {num(more)} more pair{'s' if more > 1 else ''} named like them)" if more else ""
+        lines.append(("small", (
+            f"{p} and {n}{others} are not a pair to KiCad, so they are routed as separate tracks. "
+            "Name them with P and N, or + and −, to have them routed together."
+        )))
+    return lines
+
+
+CHANGED = "The board's rules or stackup changed while this window was open, so nothing is sent yet. This is how they are now."
+# (KiCad writes the project file at the board's save, not at Board Setup's OK; the stackup is in the board as it is open)
+RULES_SAVED = "Rules changed in Board Setup are sent once you save the board in KiCad. A new stackup counts at once."
+
+
+def stackup_list(stack, change=None, unopened: bool = False) -> list:
+    """The stackup's card: whose it is, its drawing, what is assumed of it, and where it is changed, a link that calls `change`;
+    `unopened`: KiCad didn't open its Board Setup from here, so the way there is said."""
+    planes = [c.name for c in stack.copper if c.plane]
+    named = planes[0] if len(planes) == 1 else f"{', '.join(planes[:-1])} and {planes[-1]}"
+    lines: list = [("title", f"Stackup, {mm(round(stack.thickness, 2))} mm" + ("" if stack.detected else ", assumed")), ("stack", stack)]
+    if not stack.detected:
+        lines.append(("small", "The board sets no stackup, so a common one is assumed."))
+    if not stack.planes_detected:
+        taken = "is taken as a plane" if len(planes) == 1 else "are taken as planes"
+        lines.append(("small", f"Nothing is poured over most of a layer yet: {named} {taken}."))
+    if unopened:
+        lines.append(("small", (
+            "KiCad didn't open Board Setup from here. Change the stackup in the PCB editor: File, Board Setup, Physical Stackup."
+        )))
+    elif change is not None:
+        lines.append(("link", f"{'Change it' if stack.detected else 'Set yours'} in Board Setup, Physical Stackup…", change))
+    return lines
+
+
+def rules_list(r, pro: Optional[str], dru: Optional[str], most: Optional[int] = None) -> list:
+    """The notice's list of the board's rules, before the board is sent (`r`: rules.Rules, read from the files that are sent;
+    `pro` and `dru`: their names, None for one not sent), as a card's lines: a title that says whose rules they are, a table
+    of the net classes (each with how many of the board's nets are in it, where KiCad could list them, and its sizes), and under
+    it, quieter, the board's minimums, its custom rules where it has any, and the nets in more than one class where there are
+    any. `most`: how many classes show at once, fewer than usual where another card stands under this one."""
+    counted_nets = all(c.nets is not None for c in r.classes)
+    paired = any(c.pair_width is not None or c.pair_gap is not None for c in r.classes)
+    header = ["Net class", *(["Nets"] if counted_nets else []), "Track", "Clearance", "Via / drill", *(["Pair / gap"] if paired else [])]
+    rows = []
+    for c in r.classes:
+        name = c.name if len(c.name) <= CLASS_NAME else f"{c.name[:CLASS_NAME - 10]}…{c.name[-9:]}"
+        width, gap = ("–" if v is None else mm(v) for v in (c.pair_width, c.pair_gap))
+        pair = "" if c.pair_width is None and c.pair_gap is None else f"{width} / {gap}"
+        sizes = (mm(c.track), mm(c.clearance), f"{mm(c.via)} / {mm(c.drill)}")
+        rows.append((name, *([num(c.nets)] if counted_nets else []), *sizes, *([pair] if paired else [])))
+    m = r.minimums
+    least = [
+        *([f"clearance {mm(m['min_clearance'])}"] if m["min_clearance"] > 0 else []),
+        f"track {mm(m['min_track_width'])}",
+        f"via {mm(m['min_via_diameter'])} / {mm(m['min_through_hole_diameter'])}",
+        f"hole to copper {mm(m['min_hole_clearance'])}",
+        f"hole to hole {mm(m['min_hole_to_hole'])}",
+        f"copper to edge {mm(m['min_copper_edge_clearance'])}",
+    ]
+    lines: list = [
+        ("title", f"Rules in {pro} (mm)" if r.from_project and pro else "KiCad's default rules (mm)"),
+        ("table", tuple(header), tuple(rows), *([most] if most else [])),
+        ("quiet", f"Board minimums: {', '.join(least)}."),
+    ]
+    if r.custom and dru:
+        lines.append(("quiet", f"{counted(r.custom, 'custom rule', 'custom rules')} in {dru}."))
+    if r.shared:
+        takes, whose = ("takes", "its") if r.shared == 1 else ("take", "their")
+        lines.append(("quiet", (
+            f"{counted(r.shared, 'net is', 'nets are')} in more than one class, and "
+            f"{takes} each size from the first of {whose} classes, by priority, that sets it."
+        )))
     return lines
 
 

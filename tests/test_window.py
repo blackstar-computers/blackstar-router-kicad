@@ -67,6 +67,16 @@ class Drawing(unittest.TestCase):
         w.show("Applied", ["Laid 40 tracks."], [("Close", nothing)])
         self.assertEqual(texts(w)[:2], ["Applied", "Laid 40 tracks."])
 
+    def test_after_a_question_return_presses_the_main_button(self):
+        # (the key step, answered or cancelled: the keyboard goes back to "Route this board", not to the button that asked)
+        self.w.show("Route b.kicad_pcb on router.blackstar.inc?", ["It goes to the router."], [("Route this board", nothing), ("Use a key…", nothing), ("Cancel", nothing)])
+        route, key, _ = [c for c in self.w.panel.children if c.label in ("Route this board", "Use a key…", "Cancel")]
+        fake_wx._Dialog.answers = [" brk_x ", None]
+        for answer in ("brk_x", None):
+            key.SetFocus()
+            self.assertEqual(self.w.ask("Paste it here:", "Your key", link=("Get your key", "https://router.blackstar.inc/key"), small="Kept here."), answer)
+            self.assertIs(fake_wx._Window.focused, route)
+
     def test_a_choice_among_the_lines(self):
         # (the notice of a board with tracks of its own: its options drawn in order, the one given as picked set, each press
         # told with that option's value; and the same state drawn again keeps what the person picked)
@@ -96,6 +106,24 @@ class Drawing(unittest.TestCase):
         self.assertEqual([r.value for r in again], [True, False])
         again[1].pick()
         self.assertEqual([picks, later], [["afresh"], ["afresh"]])
+
+    def test_a_pick_in_a_row_says_what_it_comes_to_in_place(self):
+        heard = []
+        row = ("USB_D", "/USB_D+\n/USB_D-", [("87 Ω (by the rules)", None), ("90 Ω (usual)", 90), ("250 Ω", 250)], 90,
+               lambda ohms: {None: ("0.15 / 0.2", "", False), 90: ("0.156 / 0.176", "", False), 250: ("Out of reach", "", True)}[ohms])
+        lines = [("picks", ("Signals", "Impedance", "Track / gap"), [row], lambda i, v: heard.append((i, v)))]
+        buttons = [("Route this board", nothing)]
+        self.w.show("Route b.kicad_pcb?", lines, buttons)
+        menu = next(c for c in self.w.panel.children if isinstance(c, fake_wx._Choice))
+        # (opened on the pick made before, its sizes beside it)
+        self.assertEqual((menu.choices[menu.at], heard), ("90 Ω (usual)", []))
+        self.assertIn("0.156 / 0.176", texts(self.w))
+        menu.pick(2)
+        self.assertEqual(heard, [(0, 250)])
+        self.assertIn("Out of reach", texts(self.w))
+        # (the same state drawn again: the person's pick stays)
+        self.w.show("Route b.kicad_pcb?", lines, buttons)
+        self.assertEqual((menu.at, menu.destroyed), (2, False))
 
     def test_words_are_shown_as_written(self):
         self.w.show("Route R&D.kicad_pcb?", ["R&D.kicad_pcb goes to the router."], [("Cancel", nothing)])

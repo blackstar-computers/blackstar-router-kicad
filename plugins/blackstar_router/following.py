@@ -5,6 +5,7 @@ the board is until its route ends.
 from __future__ import annotations
 
 import time
+import webbrowser
 from typing import Optional
 
 from . import client as router
@@ -30,7 +31,10 @@ def wait(run, step: str, lines: list, gauge: float, at_once: bool = False):
     if step != run._step:
         run._step, run._step_since = step, now
     if at_once or now - run._step_since >= STEP_SHOWN_AFTER_S:
-        run.ui(run.w.show, f"Routing {run.name}", words.waiting(lines), [("Cancel", run.close)], gauge=gauge)
+        # (once the board has its page on the router, a button beside Cancel opens it: the route drawn there as it is laid. A
+        # button, not a line: the window keeps its size and Cancel its place when it comes)
+        watch = [(words.WATCH, lambda link=run.link: webbrowser.open(link))] if run.link else []
+        run.ui(run.w.show, f"Routing {run.name}", words.waiting(lines), [("Cancel", run.close), *watch], gauge=gauge)
 
 
 def follow(run) -> Optional[dict]:

@@ -1,5 +1,5 @@
 """The plugin's package for KiCad's Plugin and Content Manager, made from this folder's files alone (never from git's history):
-a zip whose root holds metadata.json, plugins/ (what KiCad installs and runs: plugin.json, route.py, requirements.txt, the
+a zip whose root holds metadata.json, plugins/ (what KiCad installs and runs: plugin.json, route.py, stackup.py, requirements.txt, the
 blackstar_router package and its toolbar icons) and resources/icon.png (the manager's 64x64 icon), as
 https://dev-docs.kicad.org/en/addons/ lays a plugin out. The zip's metadata.json carries no download_* keys (the manager's rule);
 the copy for a repository, with the zip's size, SHA-256 and the address it will be served from, is written beside it.
@@ -22,9 +22,9 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 # (1980-01-01, the earliest time a zip can hold: the package's bytes depend on its files alone)
 FIXED_TIME = (1980, 1, 1, 0, 0, 0)
-# What the package carries from plugins/: KiCad's plugin declaration, its entry point and dependency list, the code, the icons.
+# What the package carries from plugins/: KiCad's plugin declaration, its entry points and dependency list, the code, the icons.
 CARRIED = re.compile(
-    r"^(plugin\.json|route\.py|requirements\.txt|__init__\.py|blackstar_router/[a-z_]+\.py"
+    r"^(plugin\.json|route\.py|stackup\.py|requirements\.txt|__init__\.py|blackstar_router/[a-z_]+\.py"
     r"|icons/route-(light|dark)-(16|24|32|48|64)\.png)$"
 )
 # The manager's rules for the metadata (pcm.v1.schema.json).
@@ -99,7 +99,7 @@ def entries() -> list[tuple[str, bytes]]:
     if unknown:
         # (never left out without a word: a module the plugin needs would be missing from the installed plugin)
         raise PackageError(f"plugins/ holds files the package doesn't name ({', '.join(unknown)}): add them to CARRIED or remove them")
-    for rel in ("plugin.json", "route.py", "requirements.txt", "blackstar_router/__init__.py", "blackstar_router/app.py"):
+    for rel in ("plugin.json", "route.py", "stackup.py", "requirements.txt", "blackstar_router/__init__.py", "blackstar_router/app.py"):
         if rel not in carried:
             raise PackageError(f"plugins/{rel} is missing")
     for rel in carried:

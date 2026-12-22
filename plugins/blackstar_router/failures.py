@@ -7,6 +7,7 @@ from __future__ import annotations
 import webbrowser
 
 from . import client as router
+from . import words
 from .client import RouterError
 
 # The window's own codes for what failed on this computer (the router's, and the client's for what never reached it, are in
@@ -76,8 +77,11 @@ def failed(run, e: RouterError):
         # (a failure nobody expected, after Apply began: what is true is that the board may have changed)
         lines.append("Your board may have changed. Look at it in KiCad; if it has, Undo takes the change back.")
     heading = FAILED_HEADINGS.get(e.code, "The board wasn't routed" if run.route_id else "The board wasn't sent")
+    # (a refusal the router says signing in lifts: its sentence says so, and under it the way there is one click, to the
+    # person's key page, where they sign in and copy the key that "Use a key…" then takes)
+    link = {"link": (words.SIGN_UP, run._ours(run.terms.key_page if run.terms else None, "/key"))} if keyed and e.sign_in else {}
     while True:
-        pick = run.choose(heading, lines, options)
+        pick = run.choose(heading, lines, options, **link)
         if pick == "page":
             webbrowser.open(run.link)
             continue

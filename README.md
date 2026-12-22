@@ -23,14 +23,29 @@ The button sits at the end of the PCB editor's top toolbar:
 
 ## How it goes
 
-| 1. Press the button | 2. Read the result | 3. Apply |
-|:---:|:---:|:---:|
-| <img src="docs/notice.png" width="270" alt="The window before a board is sent"> | <img src="docs/result.png" width="270" alt="The window with a route's result"> | <img src="docs/applied.png" width="270" alt="The window after Apply"> |
-| The window says what will be sent and where. Nothing leaves your computer until you press **Route this board**. | Connections made and any left open, rule errors added by the routing, and what Apply will do to this board. | The copper is laid as one change, and the window says how many Undos take it back. |
+**1. Press the button.** The window shows your board, the net classes and rules it was read with, and its stackup. Nothing leaves
+your computer until you press **Route this board**.
+
+<p align="center">
+  <img src="docs/notice.png" width="720" alt="The window before a board is sent: the board with nothing routed yet, its net classes with their track, clearance and via sizes, its stackup, and its differential pairs with an impedance to pick for each">
+</p>
+
+| 2. Read the result | 3. Apply |
+|:---:|:---:|
+| <img src="docs/result.png" width="400" alt="The window with a route's result: the routed board drawn, 559 connections made, none left open, and 0 rule errors added"> | <img src="docs/applied.png" width="400" alt="The window after Apply: 1,790 tracks and 404 vias laid"> |
+| Connections made and any left open, rule errors added by the routing, and what Apply will do to this board. | The copper is laid as one change, and the window says how many Undos take it back. |
 
 The pictures are one run in KiCad 10.0.9: a six-layer board of 559 connections, every one of them routed, in about half a
 minute. In the picture at the top the view is set so the tracks show: the board's zones, its footprints' texts and its mask,
 paste, courtyard, fabrication and back silkscreen layers are hidden.
+
+- **Before you send it**, the first window lists every net class with its nets, track, clearance and via, and the custom rules, as
+  read from your project. If one is wrong, fix it in Board Setup and save the board, which is when KiCad writes it: the
+  project is read again before anything is sent.
+- **Copper that stays** is drawn in the preview, so you see which routes the router will leave alone.
+- **While it routes**, **Watch it live** opens the route's own page in your browser.
+- **Boards a day.** Without a key you get a visitor's free boards. When the day's are used up, the window links to signing up for
+  more, and to the page your key is on.
 
 ## Install
 
@@ -97,12 +112,49 @@ The key is kept in a plain JSON file, `settings.json`, in the folder KiCad gives
 Linux it is readable by you only from the moment it is made. On Windows it is as private as your profile folder. A key is
 sent only to the router it was pasted for.
 
+## The stackup, and impedance
+
+The first window draws the board's stackup and lists its differential pairs and impedance-controlled signals. An impedance
+picked there sets those signals' track width and gap for that route: they are worked out from the stackup and sent as custom
+rules in the copy the router gets. Your project's files don't change.
+
+- **The stackup is the one in KiCad's Board Setup → Board Stackup → Physical Stackup**, unsaved changes included. The link under
+  the drawing opens Board Setup, and the window takes the new values when you close it.
+- **A board that sets no stackup** gets a common one of its layer count and thickness, and the window says it is assumed.
+
+### For agents
+
+`stackup.py`, in the plugin's folder, prints a board's stackup as JSON and sets it from JSON of the same shape. Python 3.9
+or later runs it:
+
+```sh
+python3 stackup.py board.kicad_pcb > stackup.json   # print it
+python3 stackup.py board.kicad_pcb --set stackup.json   # set it
+```
+
+```json
+{"layers": [
+  {"copper": "F.Cu", "mm": 0.035},
+  {"dielectric": "prepreg", "mm": 0.2104, "er": 4.4, "material": "7628"},
+  {"copper": "In1.Cu", "mm": 0.0152},
+  {"dielectric": "core", "mm": 1.065, "er": 4.6},
+  {"copper": "In2.Cu", "mm": 0.0152},
+  {"dielectric": "prepreg", "mm": 0.2104, "er": 4.4, "material": "7628"},
+  {"copper": "B.Cu", "mm": 0.035}
+]}
+```
+
+- **It changes the board's own stackup**, so KiCad, the plugin's window and the copy the router gets all hold it.
+- **A board open in KiCad** is saved there, changed and loaded again. That empties KiCad's undo list, and needs its API switched
+  on, as the plugin does.
+- **A stackup that doesn't fit the board** is refused with what to change, and nothing is written.
+
 ## Apply, and Undo
 
 - **A board that already has tracks or vias is asked one thing before it is sent:** keep them, and the router lays only
   what is still open; or route everything afresh. A board with nothing routed is not asked.
 
-  <img src="docs/keep-or-afresh.png" width="420" alt="The first window on a board with routes of its own, with two options: Keep the board's routes, and lay only what is still open; or Route everything afresh, removing its tracks and vias">
+  <img src="docs/keep-or-afresh.png" width="412" alt="The first window's drawing of a board with routes of its own, 1,303 tracks and 350 vias in colour as they stay, and two options under it: Keep the board's routes, or Route everything afresh">
 
 - **Kept, Apply adds the router's tracks and vias** and leaves the board's own as they are. **Afresh, Apply replaces every
   track, arc and via on the board** with the routed board's, locked ones too. Either is one change.
@@ -128,10 +180,14 @@ Everything KiCad installs is under `plugins/`. The package is `plugins/blackstar
 | `board.py` | A `.kicad_pcb`'s copper read from its text, and what the router changed. No KiCad needed. |
 | `apply.py` | That change made in the open board through KiCad's API, as one commit. |
 | `words.py` | The window's sentences that are built from a route's numbers and state. No toolkit, so each is tested. |
+| `rules.py` `controlled.py` | The project's net classes and rules, and its pairs and impedance-controlled signals. |
+| `stackup.py` `impedance.py` | The board's stackup, and a track's impedance in it. |
+| `restack.py` | The stackup printed and set from a command (`plugins/stackup.py`). |
+| `preview.py` `drawn.py` | The board and its stackup as the window draws them. |
 | `settings.py` `project.py` | The settings file, and the project's rules files. |
 
-Beside it: `plugins/route.py` is what KiCad runs when the button is pressed, `make_icons.py` draws the toolbar icons from
-`resources/icon.svg`, and `package.py` builds the package.
+Beside it: `plugins/route.py` is what KiCad runs when the button is pressed, `plugins/stackup.py` is the
+command above, `make_icons.py` draws the toolbar icons from `resources/icon.svg`, and `package.py` builds the package.
 
 ## Developing
 

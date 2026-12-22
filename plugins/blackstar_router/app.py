@@ -12,7 +12,6 @@ own that takes the run (opening, sending, following, result, failures); Run keep
 
 from __future__ import annotations
 
-import os
 import sys
 import threading
 from typing import Optional
@@ -77,8 +76,21 @@ class Run:
         self.routing: Optional[str] = None
         # (whether the open board has tracks or vias of its own, read before the notice: the notice asks about them only then)
         self.has_copper = False
-        # (the project's files read for the first send, sent again with the board on a second one)
+        # (the project's files as they were last read, at the press of Route or before it: the ones sent)
         self.rules: list = []
+        # (what those files say of the board's rules, for the notice's list: rules.Rules, or None where the project file can't
+        # be read as one)
+        self.project_rules = None
+        # (the open board's stackup and controlled signals, for the notice: stackup.Stackup and controlled.Found, or None; and
+        # the impedances the person picked, [(controlled.Group, ohms), …], sent with the board as custom rules)
+        self.stack = None
+        self.found = None
+        self.impedances: list = []
+        # (whether KiCad opened its Board Setup from the stackup's card, None where it wasn't asked to: the card says the way there
+        # where it didn't, and the rules' card says when they count where it did)
+        self.setup_opened: Optional[bool] = None
+        # (the open board's drawing, with the tracks and vias it has of its own: preview.Picture, or None where KiCad gave none)
+        self.picture = None
         # (the wait's step now, and since when: _wait)
         self._step: Optional[str] = None
         self._step_since = 0.0
@@ -95,21 +107,21 @@ class Run:
         window was closed or the run cancelled, never an answer given to an earlier question."""
         self.chosen.clear()
         self.choice = None
-
-        def pick(value):
-            if value == "apply":
-                # (on the window's own thread, at the press: from here a close is vetoed until Apply ends)
-                self.applying = True
-            self.choice = value
-            self.chosen.set()
-
-        self.ui(self.w.show, heading, lines, [(label, lambda v=value: pick(v)) for label, value in options], **kw)
+        self.ui(self.w.show, heading, lines, [(label, lambda v=value: self.answer(v)) for label, value in options], **kw)
         while not self.chosen.wait(0.2):
             if self.cancelled.is_set():
                 return "close"
         if self.cancelled.is_set():
             return "close"
         return self.choice or "close"
+
+    def answer(self, value: str):
+        """What choose() waits for: called on the window's own thread, by a button or by a link among the lines."""
+        if value == "apply":
+            # (at the press: from here a close is vetoed until Apply ends)
+            self.applying = True
+        self.choice = value
+        self.chosen.set()
 
     def close(self):
         """The window was closed or Cancel pressed: a route that runs is stopped, an upload not started is given up."""
@@ -181,13 +193,13 @@ class Run:
         self._connect()
         self.client = self._client()
         self.terms = self.client.terms()
-        # (the project's files read first, on this computer, so the notice names the ones that are sent; the board itself is
-        # read at the press, so what is sent is the board as it is then)
-        rules = self._project_files()
-        self.rules = rules
-        self.sent_suffixes = [n[len(os.path.splitext(n)[0]):] for n, _ in rules]
+        # (the project's files read first, on this computer, so the notice names the ones that are sent, and again at the press;
+        # the board itself is read at the press, so what is sent is the board as it is then)
+        opening.read_project(self)
+        self.picture = self._picture()
+        self.stack, self.found = self._signals()
         self.has_copper = self._has_copper()
-        if not self._send_board(rules):
+        if not self._send_board():
             return self.finish()
         ended = self._follow()
         if ended is None:
@@ -217,11 +229,23 @@ class Run:
     def _project_files(self) -> list[tuple[str, bytes]]:
         return opening.project_files(self)
 
-    def _send_board(self, rules: list) -> bool:
-        return sending.send_board(self, rules)
+    def _signals(self) -> tuple:
+        return opening.signals(self)
 
-    def _read_for_send(self, rules: list) -> "tuple[list, int]":
-        return sending.read_for_send(self, rules)
+    def _board_setup(self) -> bool:
+        return opening.board_setup(self)
+
+    def _picture(self):
+        return opening.picture(self)
+
+    def _project_rules(self, files: list):
+        return opening.project_rules(self, files)
+
+    def _send_board(self) -> bool:
+        return sending.send_board(self)
+
+    def _read_for_send(self) -> "tuple[list, int]":
+        return sending.read_for_send(self)
 
     def _notice(self, terms: Terms, full: bool) -> bool:
         return sending.notice(self, terms, full)
