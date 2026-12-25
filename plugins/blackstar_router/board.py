@@ -141,6 +141,8 @@ class Zone:
     # the zone's own text: a zone the router added is created from it
     item: tuple = field(compare=False, hash=False, default=())
     rule_area: bool = field(compare=False, hash=False, default=False)
+    # KiCad writes (fill yes …) for a zone it holds filled, (fill …) for one it doesn't
+    filled: bool = field(compare=False, hash=False, default=False)
     # the zone's own text without its fill (and the fill's bookkeeping): what its fill was computed for (an edit since the send,
     # both texts written by the person's own KiCad)
     shape: tuple = field(compare=False, hash=False, default=())
@@ -158,8 +160,8 @@ class Copper:
     zones: dict[str, Zone] = field(default_factory=dict)
     # length-tuning patterns by UUID, each as its own text (what it groups, and how)
     tuning_patterns: dict = field(default_factory=dict)
-    # footprint UUID -> (its place x, y in nm and its angle as written)
-    footprints: dict[str, tuple[int, int, str]] = field(default_factory=dict)
+    # footprint UUID -> (its place x, y in nm and its angle in degrees, 0 up to 360)
+    footprints: dict[str, tuple[int, int, float]] = field(default_factory=dict)
     # (footprint UUID, pad number) -> the pad's net name
     pad_nets: dict[tuple[str, str], str] = field(default_factory=dict)
     copper_layers: tuple[str, ...] = ()
@@ -206,7 +208,8 @@ def read(text: str) -> Copper:
         head = item[0]
         key = _uuid(item) or f"{head}#{k}"
         if head in ("segment", "arc"):
-            layer = child(item, "layer")
+            # (one with a mask opening names two: its copper layer, then the mask's)
+            layer = child(item, "layer") or child(item, "layers")
             c.tracks[key] = Track(
                 start=_xy(item, "start"),
                 end=_xy(item, "end"),
@@ -240,21 +243,41 @@ def read(text: str) -> Copper:
                 shape=_shape(item),
                 key=_zone_key(item, names),
                 rule_area=child(item, "keepout") is not None,
+                filled="yes" in (child(item, "fill") or ()),
             )
         elif head == "generated":
             kind = child(item, "type")
             if kind and kind[1] == "tuning_pattern":
                 c.tuning_patterns[key] = _freeze(item)
         elif head == "footprint":
-            at = child(item, "at")
-            if at:
-                c.footprints[key] = (nm(at[1]), nm(at[2]), at[3] if len(at) > 3 else "0")
+            place = _place(item)
+            if place:
+                c.footprints[key] = place
             for pad in item[1:]:
                 if isinstance(pad, list) and pad and pad[0] == "pad" and len(pad) > 1:
                     c.pad_nets[(key, pad[1])] = _net(pad, names)
         elif head == "layers":
             c.copper_layers = tuple(x[1] for x in item[1:] if isinstance(x, list) and len(x) > 1 and str(x[1]).endswith(".Cu"))
     return c
+
+
+def _place(footprint: list) -> Optional[tuple[int, int, float]]:
+    """Where a footprint stands: KiCad 10 writes (at X Y ANGLE), the angle only where there is one; KiCad 11 writes
+    (transform (translate X Y) (rotate ANGLE) …). One form for both, because the router hands a KiCad 11 board back as KiCad 10
+    writes it: the open board's places are compared with that file's."""
+    at = child(footprint, "at")
+    if at:
+        return (nm(at[1]), nm(at[2]), _degrees(at[3] if len(at) > 3 else "0"))
+    transform = child(footprint, "transform")
+    move = transform and child(transform, "translate")
+    if not move:
+        return None
+    turn = child(transform, "rotate")
+    return (nm(move[1]), nm(move[2]), _degrees(turn[1] if turn else "0"))
+
+
+def _degrees(v: str) -> float:
+    return round(float(v), 6) % 360
 
 
 def _is_teardrop(zone: list) -> bool:
@@ -338,6 +361,9 @@ class Change:
     # the board's own length-tuning patterns whose tracks the router replaced: removed with them (by UUID), never left grouping
     # tracks that are gone
     remove_patterns: list[str] = field(default_factory=list)
+    # the tracks and vias such a pattern groups that the router kept, for a KiCad that takes a pattern off only with all of its
+    # copper (apply.UNTUNES_SINCE): there they are removed with the rest and laid again as they were
+    kept_in_patterns: dict = field(default_factory=dict)
     # zones Apply removes and adds (never a teardrop: `teardrops`), said beside Apply
     zones_removed: int = 0
     # The board sent or the routed one has teardrops. They are KiCad's own copper, drawn from each pad's and via's teardrop
@@ -355,7 +381,8 @@ class Change:
 
     @property
     def undo_steps(self) -> int:
-        """How many Undos take Apply back: one, or two where KiCad's refill follows the commit."""
+        """How many Undos take Apply back: one, or two where KiCad's refill follows the commit. (One more where an earlier KiCad's
+        zone fills have to go first: apply.KEEPS_VIA_NETS_SINCE.)"""
         return 2 if self.refill else 1
 
 
@@ -388,6 +415,9 @@ def change(sent: Copper, routed: Copper) -> Change:
     }
     ch.tuning_patterns_added = len(set(routed.tuning_patterns) - set(sent.tuning_patterns)) + len(rewritten)
     ch.remove_patterns = sorted((set(sent.tuning_patterns) - set(routed.tuning_patterns)) | rewritten)
+    removed = {*ch.remove_tracks, *ch.remove_vias}
+    grouped = {m for k in ch.remove_patterns for m in _members(sent.tuning_patterns[k])}
+    ch.kept_in_patterns = {k: x for k, x in {**sent.tracks, **sent.vias}.items() if k in grouped and k not in removed}
     ch.zones_removed = len(ch.remove_zones)
     # (a zone the router kept but changed, its outline or settings: Apply doesn't make that change, and says so)
     reshaped = [k for k, z in sent.zones.items() if not z.teardrop and k in routed.zones and routed.zones[k].key != z.key]

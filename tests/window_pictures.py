@@ -187,6 +187,8 @@ def states():
     yield "05b-not-answering-next-poll", (f"Routing {NAME}", words.not_answering("edge", 93), [("Cancel", nothing)], -1, None)
     heading, lines = words.result(RESULT)
     yield "06-result", (heading, [*lines, words.applies(REFILL)], [("Apply to board", nothing), ("Open the result page", nothing), ("Don't apply", nothing)], None, None)
+    # (on a KiCad before 10.0.7: the old fill's Undo too, the longest that line gets)
+    yield "06i-result-three-undos", (heading, [*lines, words.applies(REFILL, undo_steps=3)], [("Apply to board", nothing), ("Open the result page", nothing), ("Don't apply", nothing)], None, None)
     # (the result with the routed board drawn over its words: afresh, every track the router's; and kept, the board's own in grey)
     for name, own in (("06g-result-drawn", 0.0), ("06h-result-drawn-kept", 0.6)):
         routed = sample_board(own, 1.0 - own)

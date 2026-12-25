@@ -93,6 +93,9 @@ class ClientTest(unittest.TestCase):
     def setUp(self):
         self.stand = Stand()
         self.addCleanup(self.stand.close)
+        at_once = mock.patch.object(client, "SEND_AGAIN_S", 0)
+        at_once.start()
+        self.addCleanup(at_once.stop)
 
     def test_visitor_identity_is_given_kept_and_sent_back_in_its_header(self):
         kept = []
@@ -346,7 +349,70 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(e.exception.code, client.TOO_SLOW)
         self.assertLess(time.monotonic() - began, 2.5)
 
-    def test_a_refused_start_is_sent_once_and_an_unknown_one_twice(self):
+    def test_a_send_that_meets_the_router_updating_goes_through(self):
+        """Guards: each step of a send whose first request the router did not answer (its edge's 502, or the connection dropped), or
+        answered with an earlier send still arriving, is sent again, the file whole, and the bar never goes back. Breaks if a board
+        sent while the router restarts fails."""
+        name = "b.kicad_pcb"
+        steps = {
+            ("POST", "/api/v1/drafts"): DRAFT,
+            ("PUT", f"/api/v1/uploads/{DRAFT['token']}/{name}"): {"name": name, "bytes": len(BOARD), "files": [name]},
+            ("POST", f"/api/v1/drafts/{DRAFT['token']}/start"): {"id": DRAFT["id"], "link": "https://router.blackstar.inc/r/x", "status_path": "/x"},
+        }
+
+        def drop(h):
+            h.close_connection = True
+            h.connection.close()
+
+        def arriving(h):
+            h.answer(503, {"version": 1, "error": {"code": "upload-arriving", "message": "An earlier send for this board is still arriving."}})
+
+        for unanswered in (lambda h: h.answer(502, b"error code: 502"), drop, arriving):
+            self.stand.requests.clear()
+            for step, answer in steps.items():
+                turns = [unanswered, ok(answer)]
+                self.stand.routes[step] = lambda h, turns=turns: turns.pop(0)(h)
+            shown = []
+            c = RouterClient(Credentials(key=KEY), host=self.stand.host)
+            with mock.patch.object(client, "CHUNK", 64):
+                draft = c.new_draft(TERMS_OBJ)
+                c.upload(draft, name, BOARD, on_sent=shown.append)
+            self.assertEqual(c.start(draft, TERMS_OBJ).id, DRAFT["id"])
+            self.assertEqual([(r["method"], r["path"]) for r in self.stand.requests], [s for s in steps for _ in range(2)])
+            self.assertEqual(self.stand.requests[3]["body"], BOARD)
+            self.assertEqual((shown, shown[-1]), (sorted(set(shown)), len(BOARD)))
+
+    def test_a_step_held_for_a_router_that_is_down_is_not_sent_again(self):
+        def held(h):
+            time.sleep(0.3)
+            h.answer(502, b"error code: 502")
+
+        self.stand.routes = {("POST", "/api/v1/drafts"): held, ("GET", "/healthz"): lambda h: h.answer(502, b"error code: 502")}
+        c = RouterClient(Credentials(key=KEY), host=self.stand.host)
+        with mock.patch.object(client, "HELD_S", 0.2), self.assertRaises(RouterError) as e:
+            c.new_draft(TERMS_OBJ)
+        self.assertEqual((e.exception.code, [r["path"] for r in self.stand.requests]), (client.EDGE, ["/api/v1/drafts", "/healthz"]))
+        self.assertNotIn("Authorization", self.stand.requests[1]["headers"])
+        # (as silent, and the router answers: a file cut near its end on a slow line. It is sent again)
+        self.stand.requests.clear()
+        turns = [held, ok(DRAFT)]
+        self.stand.routes = {("POST", "/api/v1/drafts"): lambda h: turns.pop(0)(h), ("GET", "/healthz"): ok({"ok": True})}
+        with mock.patch.object(client, "HELD_S", 0.2):
+            self.assertEqual(c.new_draft(TERMS_OBJ).id, DRAFT["id"])
+        self.assertEqual([r["path"] for r in self.stand.requests], ["/api/v1/drafts", "/healthz", "/api/v1/drafts"])
+
+    def test_cancel_while_it_waits_to_send_again(self):
+        self.stand.routes[("POST", "/api/v1/drafts")] = lambda h: h.answer(502, b"error code: 502")
+        c = RouterClient(Credentials(key=KEY), host=self.stand.host)
+        with mock.patch.object(client, "SEND_AGAIN_S", 60), self.assertRaises(client.Cancelled):
+            c.new_draft(TERMS_OBJ, cancelled=lambda: len(self.stand.requests) == 1)
+        # (and while it asks whether the router is up: the window closes, and never says first that the board was not sent)
+        self.stand.requests.clear()
+        self.stand.routes[("GET", "/healthz")] = lambda h: h.answer(502, b"error code: 502")
+        with mock.patch.object(client, "HELD_S", 0), self.assertRaises(client.Cancelled):
+            c.new_draft(TERMS_OBJ, cancelled=lambda: len(self.stand.requests) == 2)
+
+    def test_a_refused_start_is_sent_once_and_an_unknown_one_three_times(self):
         path = f"/api/v1/drafts/{DRAFT['token']}/start"
         draft = Draft(token=DRAFT["token"], id=DRAFT["id"], expires_at="")
         c = RouterClient(Credentials(key=KEY), host=self.stand.host)
@@ -354,12 +420,12 @@ class ClientTest(unittest.TestCase):
         with self.assertRaises(RouterError) as e:
             c.start(draft, TERMS_OBJ)
         self.assertEqual((e.exception.code, len(self.stand.requests)), ("day-used", 1))
-        # the edge's 502 twice: sent twice (the second time as the same board), then said
+        # the edge's 502 each time: sent twice more (as the same board), then said
         self.stand.requests.clear()
         self.stand.routes[("POST", path)] = lambda h: h.answer(502, b"error code: 502")
         with self.assertRaises(RouterError) as e:
             c.start(draft, TERMS_OBJ)
-        self.assertEqual((e.exception.code, len(self.stand.requests)), (client.EDGE, 2))
+        self.assertEqual((e.exception.code, len(self.stand.requests)), (client.EDGE, 3))
 
     def test_cancel_during_an_upload(self):
         name = "b.kicad_pcb"

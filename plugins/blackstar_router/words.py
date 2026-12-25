@@ -194,32 +194,17 @@ ROUTING_CHOICES = [
     ("Route everything afresh", "afresh"),
 ]
 
-# What Apply does, said with every result beside the Apply button, as the routed board makes it (Change.undo_steps): the copper in one
-# commit, then KiCad's refill of the zones, an Undo step of its own (measured); no zones, no refill, one Undo.
-# (REPLACES opens each of the four lines below; where the router kept the board's own routes and Apply removes none, KEEPS is said
-# in its place: applies)
+# What Apply does, said with every result beside the Apply button (applies). REPLACES opens the line; where the router kept the board's own
+# routes and Apply removes none, KEEPS does.
 REPLACES = "Apply replaces every track, arc and via on this board, locked ones too"
 KEEPS = "Apply adds the router's tracks and vias to this board and leaves its own as they are"
-APPLIES_PLAIN = f"{REPLACES}. One Undo takes it back."
-APPLIES_REFILL = (
-    f"{REPLACES}, and refills its zones. "
-    "Undo twice takes it back: once for the zones' fill, once for the copper."
-)
-# (a board with teardrops: KiCad redraws them all when it refills, from each pad's and via's own teardrop setting)
-APPLIES_TEARDROPS = (
-    f"{REPLACES}, and redraws its teardrops. "
-    "Undo twice takes it back: once for the teardrops, once for the copper."
-)
-APPLIES_REFILL_TEARDROPS = (
-    f"{REPLACES}, and refills its zones and redraws its teardrops. "
-    "Undo twice takes it back: once for the zones and teardrops, once for the copper."
-)
 
 # What KiCad's refill after the copper is for, by what the board has (after()): Apply's line and every line after Apply say the
-# same thing of it. Each: (what the second Undo takes back, what KiCad is still doing, what it didn't do, what is then stale, the way
-# out, and what is left instead where Apply cleared the old fills inside its commit).
+# same thing of it. Each: (what it does, what the first Undo takes back, what KiCad is still doing, what it didn't do, what is then stale,
+# the way out, and what is left instead where the old fills went first). A board's teardrops are redrawn, all of them, whenever it refills.
 _AFTER = {
     "zones": (
+        "refills its zones",
         "the zones' fill",
         "refilling the zones",
         "refill the zones",
@@ -228,6 +213,7 @@ _AFTER = {
         "they are left unfilled",
     ),
     "teardrops": (
+        "redraws its teardrops",
         "the teardrops",
         "redrawing the teardrops",
         "redraw the teardrops",
@@ -236,6 +222,7 @@ _AFTER = {
         "the board is left without them",
     ),
     "both": (
+        "refills its zones and redraws its teardrops",
         "the zones and teardrops",
         "refilling the zones and redrawing the teardrops",
         "refill the zones or redraw the teardrops",
@@ -312,7 +299,10 @@ def sends(name: str, sent: list, skipped: list) -> list:
     if sent:
         what = f"Sends the board with its {' and '.join(sent)}."
     else:
-        what = "Sends the board alone: it has no project file, so it is routed under KiCad's default rules."
+        # (KiCad writes the project file when the board is saved: one KiCad 5 saved, opened and not saved since, has its rules
+        # in KiCad alone)
+        what = ("Sends the board alone: it has no project file, so it gets KiCad's default rules. "
+                "If you set its rules, save it in KiCad first.")
     lines = [f"{what} Nothing changes in KiCad until you press Apply."]
     for file, why in skipped:
         fix = SKIPPED_FIX.get(why, "")
@@ -519,25 +509,31 @@ def rules_list(r, pro: Optional[str], dru: Optional[str], most: Optional[int] = 
     return lines
 
 
-def applies(ch, kept: bool = False) -> str:
-    """Apply's line for this result: what it replaces, the zones it removes and adds where it does, and how many Undos. `kept`:
-    the board sent had tracks or vias of its own and this change removes none of them, so Apply is said to add, not to replace."""
+def undos(steps: int, refill: str = "zones", what: str = "it") -> str:
+    """How many Undos take Apply back, and what each takes: the copper is one step, KiCad's refill after it another (`refill`:
+    after()), and the zones' old fills a third where they went first (apply.KEEPS_VIA_NETS_SINCE)."""
+    if steps == 1:
+        return f"One Undo takes {what} back."
+    each = (f"once for {_AFTER[refill][1]}", "once for the copper", "once for the old fill")[:steps]
+    return f"Undo {'twice' if steps == 2 else 'three times'} takes {what} back: {', '.join(each)}."
+
+
+def applies(ch, kept: bool = False, undo_steps: Optional[int] = None) -> str:
+    """Apply's line for this result: what it replaces, the zones it removes and adds where it does, and how many Undos (the
+    change's own, where not given). `kept`: the board sent had tracks or vias of its own and this change removes none of them, so
+    Apply is said to add, not to replace."""
+    does = [KEEPS if kept else REPLACES]
+    if ch.refill:
+        does.append(_AFTER[after(ch)][0])
     zones = []
     if ch.zones_removed:
         theirs = "of the board's zones"
         zones.append(f"removes {counted(ch.zones_removed, theirs, theirs)}")
     if ch.add_zones:
         zones.append(f"adds {counted(len(ch.add_zones), 'zone', 'zones')} the router laid")
-    if not ch.refill:
-        line = APPLIES_PLAIN
-    else:
-        line = {"zones": APPLIES_REFILL, "teardrops": APPLIES_TEARDROPS, "both": APPLIES_REFILL_TEARDROPS}[after(ch)]
-    if kept:
-        line = KEEPS + line[len(REPLACES):]
-    if not zones:
-        return line
-    first, rest = line.split(". ", 1)
-    return f"{first}, and {' and '.join(zones)}. {rest}"
+    if zones:
+        does.append(" and ".join(zones))
+    return f"{', and '.join(does)}. {undos(undo_steps or ch.undo_steps, after(ch))}"
 
 
 def terms_link(terms) -> str:
@@ -549,14 +545,9 @@ def applied(tracks: int, vias: int, removed: int, zones: int, undo_steps: int, r
     """The Applied state's line: what was laid and removed, and how many Undos take it back (`refill`: after(), what KiCad's
     refill was for)."""
     added = f", {counted(zones, 'zone', 'zones')} added" if zones else ""
-    undo = (
-        " One Undo takes it all back."
-        if undo_steps == 1
-        else f" Undo twice takes it all back: once for {_AFTER[refill][0]}, once for the copper."
-    )
     return (
         f"{counted(tracks, 'track', 'tracks')} and {counted(vias, 'via', 'vias')} laid, "
-        f"{counted(removed, 'old item', 'old items')} removed{added}.{undo}"
+        f"{counted(removed, 'old item', 'old items')} removed{added}. {undos(undo_steps, refill, 'it all')}"
     )
 
 
@@ -582,23 +573,48 @@ def other_nets(vias: list, old_kicad: Optional[str], keeps_from: str) -> str:
     )
 
 
-def applied_filling(tracks: int, vias: int, removed: int, refill: str = "zones") -> str:
+def _zones_named(zones: list) -> str:
+    """The first five of these zones, each (name, net, layers), and how many more there are."""
+    named = "; ".join(f"{name or net or 'a zone on no net'} on {', '.join(layers)}" for name, net, layers in zones[:5])
+    return named + (f"; and {num(len(zones) - 5)} more" if len(zones) > 5 else "")
+
+
+def other_zones(zones: list) -> str:
+    """The Applied state's line where KiCad holds a zone with other settings than it had (apply.other_zones): which, and what to do."""
+    n = len(zones)
+    return (
+        f"KiCad changed the settings of {counted(n, 'zone', 'zones')} here: {_zones_named(zones)}. "
+        f"Set {'it' if n == 1 else 'them'} back in KiCad, or Undo to take the change back."
+    )
+
+
+def applied_filling(tracks: int, vias: int, removed: int, refill: str = "zones", undo_steps: int = 2) -> str:
     """The Applied state's line when KiCad was still at its refill as the plugin stopped waiting."""
     return (
         f"{counted(tracks, 'track', 'tracks')} and {counted(vias, 'via', 'vias')} laid, "
         f"{counted(removed, 'old item', 'old items')} removed. "
-        f"KiCad is still {_AFTER[refill][1]}: once it finishes, two Undos take the change back."
+        f"KiCad is still {_AFTER[refill][2]}: once it finishes, {'two' if undo_steps == 2 else 'three'} Undos take the change back."
     )
 
 
-def applied_unfilled(tracks: int, vias: int, removed: int, why: str, refill: str = "zones", cleared: bool = False) -> str:
+def applied_unfilled(
+    tracks: int, vias: int, removed: int, why: str, refill: str = "zones", cleared: bool = False, empty: bool = False
+) -> str:
     """The Applied state's line when KiCad's refill failed after the copper was laid: the true state, and what to do.
-    `cleared`: Apply took the zones' old fills off inside its commit (apply's clear_fills), so they are unfilled, not old."""
-    _, _, did_not, stale, press, left = _AFTER[refill]
+    `cleared`: the zones' old fills went first (Applied.fills_cleared), so they are unfilled, not old, until a second Undo; `empty`:
+    they are unfilled and had no fill before either."""
+    _, _, _, did_not, stale, press, left = _AFTER[refill]
+    undo = "Undo once to take the copper back"
     if cleared:
-        stale = left
+        undo = "Undo twice to take the copper back and have the old fill again"
     return (
         f"{counted(tracks, 'track', 'tracks')} and {counted(vias, 'via', 'vias')} laid, "
         f"{counted(removed, 'old item', 'old items')} removed, "
-        f"but KiCad didn't {did_not} ({why}): {stale}. {press}, or Undo once to take the copper back."
+        f"but KiCad didn't {did_not} ({why}): {left if cleared or empty else stale}. {press}, or {undo}."
     )
+
+
+def unfilled(zones: list) -> str:
+    """The Applied state's line where KiCad filled the zones and left some with no fill (apply.Applied.unfilled): which, and what to do."""
+    n, them = len(zones), "it" if len(zones) == 1 else "them"
+    return f"KiCad left {counted(n, 'zone', 'zones')} unfilled: {_zones_named(zones)}. Press B in KiCad to fill {them}."

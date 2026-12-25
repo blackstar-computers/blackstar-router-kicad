@@ -50,6 +50,15 @@ CALL_DEADLINE_S = 120
 # A board's upload or download: this, plus its bytes at the slowest rate the plugin waits for.
 TRANSFER_BASE_S = 120
 TRANSFER_MIN_RATE = 16 * 1024
+# A step of a board's send that the router did not answer is sent again, this often and this long after: an update of the router
+# ends the calls it is taking, for a second or two.
+SEND_AGAIN_TIMES = 2
+SEND_AGAIN_S = 3
+# A page of the edge's own after this long with nothing sent was held there for the edge's whole wait of 15 s, the router being down, or
+# a file's last bytes were still on a slow line when an update cut it: the router is asked, and the step is sent again only where it
+# answers. The edge holds the question for its 15 s too, so it has longer than that.
+HELD_S = 10
+ASK_S = 20
 # Sent and read in pieces of this size, so Cancel is noticed between them and progress can be shown.
 CHUNK = 256 * 1024
 # The most of a JSON answer read, and of a routed board (the service caps a result at 116 MB).
@@ -69,6 +78,7 @@ KEY_ONLY = "key-only"
 NOT_READY = "not-ready"
 NO_RESULT = "no-result"
 UPLOAD_GONE = "upload-gone"
+UPLOAD_ARRIVING = "upload-arriving"
 FINISHED = "finished"
 # The plugin's own codes, for what never reached the service or came back wrong.
 NETWORK = "network"
@@ -335,6 +345,8 @@ class RouterClient:
         self._opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=tls_context()), _NoRedirect())
         # (never urllib's own "Python-urllib/…", which the edge refuses: every request names the plugin, _headers)
         self._opener.addheaders = []
+        # When the step being sent last began or got a piece away (_again).
+        self._alive = 0.0
 
     # --- the calls -------------------------------------------------------------------------------------------------------
 
@@ -355,10 +367,10 @@ class RouterClient:
             key_page=_text(d, "key_page", optional=True),
         )
 
-    def new_draft(self, terms: Terms) -> Draft:
+    def new_draft(self, terms: Terms, cancelled: Callable[[], bool] = lambda: False) -> Draft:
         """A draft for one board, under the Terms of that date (the person was shown them: the service refuses an old date as
         terms-changed before any byte of the board is sent)."""
-        d = self._json("POST", "/api/v1/drafts", {"terms_date": terms.version})
+        d = self._again(lambda: self._json("POST", "/api/v1/drafts", {"terms_date": terms.version}), cancelled)
         token = d.get("visitor")
         if token is not None and not (isinstance(token, str) and VISITOR_SHAPE.fullmatch(token)):
             raise _unexpected("a visitor token of another shape")
@@ -377,42 +389,41 @@ class RouterClient:
         on_sent: Callable[[int], None] | None = None,
     ) -> None:
         """Sends one file of the board, in pieces, so Cancel is noticed between them. The service's count of what it took is
-        compared with what was sent."""
-        deadline = _deadline(len(data))
+        compared with what was sent. A file sent again replaces what came of it before; `on_sent` never falls."""
+        path = f"/api/v1/uploads/{_seg(draft.token)}/{_seg(name)}"
+        most = 0
 
-        def pieces():
-            sent = 0
+        def pieces(deadline):
+            nonlocal most
             for i in range(0, len(data), CHUNK):
                 if cancelled():
                     raise Cancelled()
                 if time.monotonic() > deadline:
                     raise _too_slow()
-                piece = data[i : i + CHUNK]
-                yield piece
-                sent += len(piece)
-                if on_sent:
-                    on_sent(sent)
+                yield data[i : i + CHUNK]
+                self._alive = time.monotonic()
+                if on_sent and i + CHUNK > most:
+                    most = i + CHUNK
+                    on_sent(min(most, len(data)))
 
-        path = f"/api/v1/uploads/{_seg(draft.token)}/{_seg(name)}"
-        res = self._request("PUT", path, body=pieces(), length=len(data), content_type="application/octet-stream")
-        d = self._answer(res, deadline)
-        if d.get("bytes") != len(data):
-            raise RouterError(CUT_OFF, f"The router took {d.get('bytes')} of the {len(data)} bytes of {name}. Send the board again.")
+        def put():
+            deadline = _deadline(len(data))
+            res = self._request("PUT", path, body=pieces(deadline), length=len(data), content_type="application/octet-stream")
+            d = self._answer(res, deadline)
+            if d.get("bytes") != len(data):
+                raise RouterError(CUT_OFF, f"The router took {d.get('bytes')} of the {len(data)} bytes of {name}. Send the board again.")
+
+        self._again(put, cancelled)
 
     def abandon(self, draft: Draft) -> None:
         self._json("DELETE", f"/api/v1/drafts/{_seg(draft.token)}")
 
     def start(self, draft: Draft, terms: Terms, options: dict[str, Any] | None = None) -> Started:
         """Starts the uploaded board. The draft's id goes with it, so when the answer is lost (the board may or may not have
-        started) the same start is sent once more, and the service answers the same board."""
+        started) the same start is sent again, and the service answers the same board. For the same reason it takes no Cancel."""
         body = {"terms_date": terms.version, "id": draft.id, "options": options or {}}
         path = f"/api/v1/drafts/{_seg(draft.token)}/start"
-        try:
-            d = self._json("POST", path, body)
-        except RouterError as e:
-            if e.code not in (NETWORK, TOO_SLOW, CUT_OFF) and not (e.code == EDGE and e.status >= 500):
-                raise
-            d = self._json("POST", path, body)
+        d = self._again(lambda: self._json("POST", path, body), codes=(NETWORK, CUT_OFF, TOO_SLOW))
         started = Started(id=_text(d, "id"), link=_text(d, "link"))
         if started.id != draft.id:
             raise _unexpected("another board's id")
@@ -479,6 +490,36 @@ class RouterClient:
         return board
 
     # --- the transport ---------------------------------------------------------------------------------------------------
+
+    def _again(self, call: Callable[[], Any], cancelled: Callable[[], bool] = lambda: False, codes: tuple = (NETWORK, CUT_OFF)) -> Any:
+        """A step of a send, sent again where the router did not answer it: a failure of `codes`, or a page of the edge's own for a
+        router that is down. A refusal of the router's own stands, but for the one that passes by itself: an earlier send of the
+        file, cut, still arriving. Cancel is noticed while it waits."""
+        for _ in range(SEND_AGAIN_TIMES):
+            self._alive = time.monotonic()
+            try:
+                return call()
+            except RouterError as e:
+                down = e.code == EDGE and e.status >= 500
+                if e.code not in (*codes, UPLOAD_ARRIVING) and not (down and (time.monotonic() - self._alive < HELD_S or self._is_up())):
+                    if cancelled():
+                        raise Cancelled() from None
+                    raise
+            until = time.monotonic() + SEND_AGAIN_S
+            while time.monotonic() < until:
+                if cancelled():
+                    raise Cancelled()
+                time.sleep(0.1)
+        return call()
+
+    def _is_up(self) -> bool:
+        """Whether the router answers: the edge holds the question while an update restarts it, and answers a 502 where it is down. No key
+        goes with it."""
+        try:
+            self._opener.open(urllib.request.Request(self.host + "/healthz", headers=self._headers(anonymous=True)), timeout=ASK_S).close()
+            return True
+        except (OSError, http.client.HTTPException):
+            return False
 
     def _headers(self, anonymous: bool = False) -> dict[str, str]:
         h = {"User-Agent": CLIENT_NAME, CLIENT_HEADER: CLIENT_NAME, "Accept": "application/json"}

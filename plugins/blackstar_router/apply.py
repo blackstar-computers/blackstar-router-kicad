@@ -1,18 +1,21 @@
 """Apply: the router's change (board.change) made in the open board through KiCad's API, as one commit, so nothing shows until
 it is whole; then KiCad refills the zones, which it makes an Undo step of its own (measured): two Undos take Apply back where the board
 has zones or teardrops (KiCad redraws every teardrop at that refill; the plugin makes and removes none), one where it has neither,
-and the window says which. Only what the router did is done: the tracks, arcs and vias it took
-out are taken out (by their UUIDs, as the board was sent), the copper it laid is laid, a zone it added is added. A via KiCad
-makes of another kind or on other layers than the router laid is never left on the board: the commit is dropped and Apply
-refuses with a sentence.
+three where the zones' old fills had to go first (KEEPS_VIA_NETS_SINCE), and the window says which. Only what the router did is
+done: the tracks, arcs and vias it took out are taken out (by their UUIDs, as the board was sent), the copper it laid is laid, a zone
+it added is added. A via KiCad makes of another kind or on other layers than the router laid is never left on the board: the commit
+is dropped and Apply refuses with a sentence.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from .board import Change, Copper, Track, Via, Zone, child, nm
+
+# KiCad's own Edit > Unfill All Zones, as its API names it (KiCad.run_action).
+UNFILL = "pcbnew.ZoneFiller.zoneUnfillAll"
 
 # Items are sent to KiCad in batches of this many, inside the one commit (each batch is one request).
 BATCH = 2000
@@ -32,15 +35,17 @@ class Applied:
     vias: int
     zones: int
     seconds: float
-    # how many Undos take it back (Change.undo_steps), and whether KiCad refilled the zones after the commit
+    # how many Undos take it back (the commit, KiCad's refill, the unfill before), and whether KiCad refilled the zones after the commit
     undo_steps: int = 1
     refilled: bool = False
     # the refill asked for and failed (its reason): the copper is laid, the zones' fills are the old ones
     refill_failed: Optional[str] = None
-    # KiCad was still refilling when the plugin stopped waiting: its refill becomes the second Undo step once it ends
+    # KiCad was still refilling when the plugin stopped waiting: its refill becomes the last Undo step once it ends
     refill_pending: bool = False
-    # the zones' fills were cleared inside the commit (`clear_fills`): where the refill then fails they are unfilled, not old
+    # the zones' fills were taken off before the commit (`act`): an Undo step of its own
     fills_cleared: bool = False
+    # the zones the open board holds with no fill once KiCad said its refill was done (_left_unfilled), as (name, net, layers)
+    unfilled: list = field(default_factory=list)
 
 
 class NotTaken(Exception):
@@ -142,18 +147,12 @@ def _mark_free(via) -> None:
     via._proto.is_free = True
 
 
-def _without_fill(zone):
-    """A zone as KiCad gave it with its fill taken off, to send back. KiCad then answers the zone as not filled."""
-    zone._proto.ClearField("filled_polygons")
-    zone._proto.filled = False
-    return zone
-
-
-def _holds_copper(zone) -> bool:
-    """Whether a zone of KiCad's is one KiCad fills with copper, not a rule area. (kicad-python 0.9 answers is_rule_area as a
-    method; read as a value it was always true, and no zone's fill was cleared: 24 vias on another net in a real 10.0.2.)"""
-    rule = zone.is_rule_area
-    return not (rule() if callable(rule) else rule)
+def _again(item):
+    """A track or via of the board's own, to lay again once it is removed: a copy of KiCad's own message, so its lock, its mask
+    opening and its teardrop settings stay, without the UUID, which KiCad gives anew."""
+    copy = type(item)(item._proto)
+    copy._proto.ClearField("id")
+    return copy
 
 
 def _zone(z: Zone, nets):
@@ -283,6 +282,43 @@ def _said(e: BaseException) -> str:
     return str(e) or type(e).__name__
 
 
+def _no_answer(e: BaseException) -> ApplyRefused:
+    return ApplyRefused(f"KiCad didn't answer ({_said(e)}), so nothing was changed.")
+
+
+def _clear(board, act: Callable) -> bool:
+    """Has KiCad run its own Unfill All Zones, on a board with a zone filled; whether it did. Read from its zones, never from its
+    answer, which may be late."""
+    from kipy.errors import ApiError
+    from kipy.errors import ConnectionError as KiCadGone
+
+    try:
+        act(UNFILL)
+    except (ApiError, KiCadGone, OSError):
+        pass
+    return not any(z.filled for z in board.get_zones())
+
+
+def _left_unfilled(board, before: dict) -> tuple:
+    """The zones KiCad left with no fill at the refill it said was done: (whether it filled none, those that were filled before
+    (`before`, by UUID) or are new, as (name, net, layers)). KiCad's window for that fill has a Cancel, which puts back what was there, and
+    KiCad answers the ping as after a whole fill. (A teardrop says it only where there is no zone: a fill draws each anew, under a new
+    UUID, so an old one with no fill is one KiCad didn't get to; the commit alone draws some, filled.) (False, []) where KiCad doesn't
+    say: the board is read back after, and that says it."""
+    from kipy.errors import ApiError
+    from kipy.errors import ConnectionError as KiCadGone
+    from kipy.proto.board.board_types_pb2 import ZoneType
+
+    try:
+        now = [z for z in board.get_zones() if not z.is_rule_area()]
+    except (ApiError, KiCadGone, OSError):
+        return False, []
+    zones = [z for z in now if z.type != ZoneType.ZT_TEARDROP]
+    none = not any(z.filled for z in zones) if zones else any(z.id.value in before and not z.filled for z in now)
+    left = [z for z in zones if not z.filled and (none or before.get(z.id.value, True))]
+    return none, [(z.name, z.net.name if z.net else "", tuple(_layer_name(x) for x in z.layers)) for z in left]
+
+
 def _refill(board, ping: Callable[[], None], clock=None, sleep=None, asked: Optional[Callable[[], None]] = None) -> tuple:
     """Asks KiCad to refill the zones and waits for it in the plugin's own loop: a reply that times out (kipy's ConnectionError,
     an OSError) or BUSY is KiCad still filling, never a failure (kipy's own wait ends on the first timeout). Returns (failed,
@@ -328,15 +364,20 @@ def apply(
     ping: Optional[Callable[[], None]] = None,
     check: Optional[Callable[[], list]] = None,
     committed: Optional[Callable[[], None]] = None,
-    clear_fills: bool = False,
+    act: Optional[Callable] = None,
+    untunes: bool = False,
 ) -> Applied:
     """Makes `ch` in the open `board` (kipy's Board) as one commit, then refills its zones, waiting with `ping` (KiCad.ping).
     Raises ApplyRefused, with nothing changed, where the change cannot be made exactly or KiCad refuses a request before or
     inside the commit (BoardChanged where `check`, run right before the commit begins, says how the board changed since it was
     sent); NotTaken where whether it changed is not known. `committed` is called once KiCad confirms the commit and, where a
     refill follows, has been asked for it.
-    `clear_fills`: the commit first takes the fill off every zone that stays, for a KiCad that would give a via the net of a
-    fill it is laid into (KEEPS_VIA_NETS_SINCE); only where the refill follows."""
+    `act` (KiCad.run_action), given for a KiCad that would give a via the net of a fill it is laid into (KEEPS_VIA_NETS_SINCE):
+    where a zone is filled and a refill follows, KiCad's own Unfill All Zones runs right before the commit, an Undo step of its
+    own (with no zone filled there is nothing to take off, and with no zone at all KiCad makes no step of it). An Apply refused
+    after it has KiCad fill them again. Where KiCad doesn't run it Apply goes on, and a via that takes a fill's net is named
+    afterwards (other_nets).
+    `untunes`: a KiCad that lays a plain track where a tuning pattern it is told to remove stood (UNTUNES_SINCE)."""
     import time
 
     from kipy.errors import ApiError
@@ -346,13 +387,13 @@ def apply(
         raise ApplyRefused(ch.refusals[0])
     t0 = time.monotonic()
     try:
-        return _apply(board, ch, progress, ping or (lambda: None), t0, check, committed, clear_fills and ch.refill)
+        return _apply(board, ch, progress, ping or (lambda: None), t0, check, committed, act if ch.refill else None, untunes)
     except (ApiError, KiCadGone, OSError) as e:
         # (a request before the commit began: nothing changed)
-        raise ApplyRefused(f"KiCad didn't answer ({_said(e)}), so nothing was changed.") from None
+        raise _no_answer(e) from None
 
 
-def _apply(board, ch: Change, progress, ping, t0, check=None, committed=None, clear_fills=False) -> Applied:
+def _apply(board, ch: Change, progress, ping, t0, check=None, committed=None, act=None, untunes=False) -> Applied:
     import time
 
     from kipy.errors import ApiError
@@ -366,16 +407,15 @@ def _apply(board, ch: Change, progress, ping, t0, check=None, committed=None, cl
             "Send the board again."
         )
     # (built before the commit begins: a refusal here changes nothing)
+    again = ch.kept_in_patterns if untunes else {}
     tracks = [_track(t, nets) for t in ch.add_tracks]
     vias = [_via(v, nets) for v in ch.add_vias]
     zones = [_zone(z, nets) for z in ch.add_zones]
-    by_id = {}
-    held = board.get_zones()
-    for item in [*board.get_tracks(), *board.get_vias(), *held]:
-        by_id[item.id.value] = item
-    # (the zones that stay and hold copper, for clear_fills: never one the commit removes, never a rule area)
-    stale = [z for z in held if z.id.value not in ch.remove_zones and _holds_copper(z)] if clear_fills else []
-    wanted = [*ch.remove_tracks, *ch.remove_vias, *ch.remove_zones]
+    by_id = {item.id.value: item for item in [*board.get_tracks(), *board.get_vias()]}
+    their_zones = {z.id.value: z for z in board.get_zones()}
+    by_id.update(their_zones)
+    filled = {u: z.filled for u, z in their_zones.items()}
+    wanted = [*ch.remove_tracks, *ch.remove_vias, *again, *ch.remove_zones]
     absent = [k for k in wanted if k not in by_id]
     if absent:
         # (copper the router took out that the open board no longer has: it changed since it was sent)
@@ -384,6 +424,9 @@ def _apply(board, ch: Change, progress, ping, t0, check=None, committed=None, cl
             "Send the board again."
         )
     gone = [by_id[k] for k in wanted]
+    tracks += [_again(by_id[k]) for k, x in again.items() if isinstance(x, Track)]
+    vias += [_again(by_id[k]) for k, x in again.items() if isinstance(x, Via)]
+    laid_vias = [*ch.add_vias, *(x for x in again.values() if isinstance(x, Via))]
     if check:
         since = check()
         if since:
@@ -391,28 +434,66 @@ def _apply(board, ch: Change, progress, ping, t0, check=None, committed=None, cl
                 f"The board changed in KiCad since it was sent ({'; '.join(since)}), so the routed copper isn't laid over it. "
                 "Send it again, or open the result page."
             )
+    if not any(filled.values()):
+        act = None
+    cleared = False
+    try:
+        cleared = act is not None and _clear(board, act)
+        made_tracks, made_vias = _lay(board, ch, progress, gone, tracks, vias, zones, laid_vias, untunes)
+    except NotTaken:
+        raise
+    except BaseException as e:
+        if isinstance(e, (ApiError, KiCadGone, OSError)):
+            e = _no_answer(e)
+        if act:
+            # (the commit is dropped, and the zones filled again, also where KiCad didn't say it unfilled them: never left empty
+            # with no word of it. Not by an Undo: before 10.0.5 KiCad's Undo of a fill takes a zone out of its group)
+            progress("Refilling the zones…")
+            if (_refill(board, ping)[0] or any(_left_unfilled(board, filled))) and isinstance(e, ApplyRefused):
+                e = ApplyRefused(f"{e} If the zones are left unfilled, press B in KiCad to fill them.")
+        raise e from None
+    refill_failed, refill_pending, unfilled = None, False, []
+    if ch.refill:
+        # (KiCad pours the zones round the new copper and rebuilds its connectivity: an Undo step of its own. A refill that fails
+        # leaves the copper laid and the old fills, or none where they were taken off: said as that, never as a failed route.
+        # `committed` only once the refill is asked for: a process that ended between the commit and that request would leave
+        # the zones as the commit left them, unfilled where their fills went first, with no window to say so)
+        progress("Refilling the zones…")
+        refill_failed, refill_pending = _refill(board, ping, asked=committed)
+        if not refill_failed and not refill_pending:
+            none, unfilled = _left_unfilled(board, filled)
+            if none:
+                refill_failed = "its fill was stopped"
+    elif committed:
+        committed()
+    return Applied(
+        removed=len(gone),
+        tracks=len(made_tracks),
+        vias=len(made_vias),
+        zones=len(zones),
+        seconds=time.monotonic() - t0,
+        undo_steps=(1 if refill_failed else ch.undo_steps) + cleared,
+        refilled=ch.refill and not refill_failed and not refill_pending,
+        refill_failed=refill_failed,
+        refill_pending=refill_pending,
+        fills_cleared=cleared,
+        unfilled=unfilled,
+    )
+
+
+def _lay(board, ch: Change, progress, gone, tracks, vias, zones, laid_vias, untunes) -> tuple:
+    """The commit itself: `gone` taken out, `tracks`, `vias` and `zones` laid and checked, and the commit pushed. (the tracks, the
+    vias KiCad made); or it is dropped and ApplyRefused says why; NotTaken where what became of it is not known."""
+    from kipy.errors import ApiError
+    from kipy.errors import ConnectionError as KiCadGone
     from kipy.proto.common.types import KIID
 
     commit = board.begin_commit()
     try:
-        if stale:
-            # (first in the commit, so no copper is laid into a fill that is about to go: KEEPS_VIA_NETS_SINCE. And inside it,
-            # so the Undo that takes the copper back brings these fills back; KiCad's refill after the commit fills the zones anew)
-            progress("Clearing the zones' old fills…")
-            cleared = 0
-            for i in range(0, len(stale), BATCH):
-                # (KiCad answers each zone as it now holds it: counted by what the answer says, not by how many it answers)
-                cleared += sum(1 for z in board.update_items([_without_fill(z) for z in stale[i : i + BATCH]]) if not z.filled)
-            if cleared != len(stale):
-                # (a zone KiCad left filled would still give a via its net: not laid over, as with copper KiCad didn't make)
-                raise ApplyRefused(
-                    f"KiCad cleared the fill of {cleared:,} of the board's {len(stale):,} zones, so nothing was changed. "
-                    "Send the board again, or open the result page."
-                )
         progress("Removing the board's old copper…")
         for i in range(0, len(gone), BATCH):
             board.remove_items(gone[i : i + BATCH])
-        if ch.remove_patterns:
+        if ch.remove_patterns and not untunes:
             board.remove_items_by_id([KIID(value=u) for u in ch.remove_patterns])
         progress("Laying the routed copper…")
         made_tracks = []
@@ -423,7 +504,7 @@ def _apply(board, ch: Change, progress, ping, t0, check=None, committed=None, cl
         for i in range(0, len(vias), BATCH):
             made_vias.extend(board.create_items(vias[i : i + BATCH]))
         _counted(made_vias, len(vias), "vias")
-        wrong = _check_vias(made_vias, ch.add_vias)
+        wrong = _check_vias(made_vias, laid_vias)
         if wrong:
             raise ApplyRefused(f"{wrong}, so nothing was changed. Open the result page and download the routed board instead.")
         if zones:
@@ -443,28 +524,7 @@ def _apply(board, ch: Change, progress, ping, t0, check=None, committed=None, cl
         board.push_commit(commit, "Blackstar Router: routed copper")
     except (ApiError, KiCadGone, OSError) as e:
         raise NotTaken(_said(e)) from None
-    refill_failed, refill_pending = None, False
-    if ch.refill:
-        # (KiCad pours the zones round the new copper and rebuilds its connectivity: an Undo step of its own. A refill that fails
-        # leaves the copper laid and the old fills, or none where they were cleared: said as that, never as a failed route.
-        # `committed` only once the refill is asked for: a process that ended between the commit and that request would leave
-        # the zones as the commit left them, unfilled where it cleared their fills, with no window to say so)
-        progress("Refilling the zones…")
-        refill_failed, refill_pending = _refill(board, ping, asked=committed)
-    elif committed:
-        committed()
-    return Applied(
-        removed=len(gone),
-        tracks=len(made_tracks),
-        vias=len(made_vias),
-        zones=len(zones),
-        seconds=time.monotonic() - t0,
-        undo_steps=1 if refill_failed else ch.undo_steps,
-        refilled=ch.refill and not refill_failed and not refill_pending,
-        refill_failed=refill_failed,
-        refill_pending=refill_pending,
-        fills_cleared=bool(stale),
-    )
+    return made_tracks, made_vias
 
 
 def _drop(board, commit):
@@ -480,13 +540,23 @@ def _drop(board, commit):
 
 # The first KiCad that leaves a via on the net it was laid with when a commit puts it into another net's zone fill. An earlier
 # one gives a via no track holds (a stitching via, a via between two zones) the net of a fill it lands in, and the fills of the
-# board as it was sent are solid where the routed copper goes. Measured in KiCad's own published builds, on a public board
-# (LibreVNA at b282c4cd: its own 3,708 tracks and 2,932 vias laid by Apply over the board without them, its zones filled):
-# 25 vias on another net in 10.0.2, 27 in 10.0.4, none in 10.0.5, 10.0.6 and 10.0.7; and in a person's 10.0.3, 3 of a routed
-# board's 781. So for an earlier KiCad Apply clears the zones' fills inside its commit (apply's clear_fills): none of the 2,932
-# on another net in 10.0.2 and in 10.0.4, and two Undos still give the board as it was, fills and all.
+# board as it was sent are solid where the routed copper goes. Measured in KiCad's own published builds. On a public board laid
+# whole (LibreVNA at b282c4cd: its own 3,708 tracks and 2,932 vias, its zones filled): 25 vias on another net in 10.0.2, 27 in
+# 10.0.4, none from 10.0.5 on; and in a person's 10.0.3, 3 of a routed board's 781. On six public boards the router routed: one
+# via on another net on two of them in 10.0.5 and in 10.0.6, none in 10.0.7 and 10.0.9. So for an earlier KiCad Apply first has KiCad
+# take the fills off (UNFILL): none on another net then, no zone changed, and three Undos give the board as it was, fills and all
+# (but that before 10.0.5 KiCad's Undo of a fill, any fill, takes a zone out of its group).
+# (Never by sending KiCad its zones back without their fills: before 10.0.7 it answers them with their corners square, and in every
+# KiCad 10 tried without their lock and their hatch's smoothing.)
 # (A via's "free" mark, is_free in _via, is another matter: KiCad's API reads it from 10.0.7 on, and no earlier KiCad kept one.)
-KEEPS_VIA_NETS_SINCE = (10, 0, 5)
+KEEPS_VIA_NETS_SINCE = (10, 0, 7)
+
+# The first KiCad that lays a plain track where a tuning pattern it is told to remove stood; an earlier one takes the pattern off and
+# lays nothing. And from it on a pattern goes with the last of its tracks. So there Apply removes a pattern's tracks alone, the ones
+# the router kept among them, and lays those again. Measured in KiCad's own 11.0.0-rc1, on a public board: removing the patterns
+# too left 47 tracks nobody drew, whichever went first; removing their tracks alone left neither track nor pattern.
+# (10.99 is what KiCad's own builds on the way to 11 call themselves)
+UNTUNES_SINCE = (10, 99, 0)
 
 
 def _via_shape(v: Via) -> tuple:
@@ -543,3 +613,16 @@ def other_nets(now: Copper, routed: Copper) -> list:
         missing, extra = sorted((wanted - held).elements()), sorted((held - wanted).elements())
         out.extend((shape[0], was, became) for was, became in zip(missing, extra))
     return sorted(out)
+
+
+def other_zones(now: Copper, sent: Copper) -> list:
+    """The zones of the board sent that the open board holds with other settings after Apply, by name, net and layers: both texts are
+    the person's own KiCad's, and Apply changes none of a zone but its fill. Not a teardrop, which KiCad redraws."""
+    out = []
+    for key, z in sent.zones.items():
+        held = now.zones.get(key)
+        if z.teardrop or held is None or held.shape == z.shape:
+            continue
+        name = child(z.item, "name")
+        out.append((name[1] if name and len(name) > 1 else "", z.net, z.layers))
+    return out

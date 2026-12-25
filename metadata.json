@@ -20,7 +20,7 @@
   "tags": ["autorouter", "pcb", "routing"],
   "versions": [
     {
-      "version": "0.2.1",
+      "version": "0.2.2",
       "status": "stable",
       "kicad_version": "10.0.1",
       "kicad_version_max": "10.0",

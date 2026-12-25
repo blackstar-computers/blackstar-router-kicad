@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 
 # A class's sizes where neither it nor the project's Default sets one, and the board's minimums where the project sets none:
 # KiCad's own, which a board sent with no project file is routed under (mm).
-DEFAULT_CLASS = {"clearance": 0.2, "track_width": 0.25, "via_diameter": 0.8, "via_drill": 0.4}
+DEFAULT_CLASS = {"clearance": 0.2, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3}
 DEFAULT_MINIMUMS = {
     "min_clearance": 0.0,
     "min_track_width": 0.2,

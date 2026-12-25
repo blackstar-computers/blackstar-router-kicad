@@ -220,7 +220,7 @@ def send(run, files, size):
             (sent[0] + n) / max(1, size),
         )
 
-    run.draft = run.client.new_draft(run.terms)
+    run.draft = run.client.new_draft(run.terms, cancelled=run.cancelled.is_set)
     # (the sending step's clock starts with the send, not at its first chunk)
     shown(0)
     for name, data in files:

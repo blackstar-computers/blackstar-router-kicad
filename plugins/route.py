@@ -1,6 +1,6 @@
 """The toolbar button's entry point: KiCad runs this file in the plugin's own environment when the button is pressed."""
 
-import importlib.util
+import importlib
 import os
 import sys
 
@@ -11,14 +11,16 @@ sys.dont_write_bytecode = True
 os.environ.setdefault("GTK_OVERLAY_SCROLLING", "0")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-if importlib.util.find_spec("wx") is None:
-    # (KiCad's own Python brings wxPython, which the window needs; said where KiCad shows a plugin's output:
-    # its status bar)
-    print(
-        "Blackstar Router needs wxPython, which KiCad's own Python brings. "
-        "In Preferences → Plugins, choose KiCad's own Python interpreter, then press the button again.",
-        file=sys.stderr,
-    )
+try:
+    importlib.import_module("wx")
+except ImportError as e:
+    # (said where KiCad shows a plugin's output: its status bar, and from KiCad 11 on the bell at the end of it, in a box that shows some
+    # 70 letters of a line. The window cannot say it: it is wxPython that draws the window)
+    if sys.platform == "linux":
+        how = "Install your system's package, then press the button again.\nUbuntu and Debian: sudo apt install python3-wxgtk4.0"
+    else:
+        how = "In Preferences → Plugins, choose KiCad's own Python interpreter,\nthen press the button again."
+    print(f"Blackstar Router needs wxPython for its window.\n{how}\n({e})", end="", file=sys.stderr)
     sys.exit(1)
 
 

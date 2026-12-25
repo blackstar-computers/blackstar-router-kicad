@@ -71,7 +71,7 @@ class Reading(unittest.TestCase):
     def test_no_project_file_is_kicads_defaults(self):
         r = rules.read(None, None, ["A", "B"])
         self.assertFalse(r.from_project)
-        self.assertEqual([(c.name, c.nets, c.track, c.clearance, c.via, c.drill) for c in r.classes], [("Default", 2, 0.25, 0.2, 0.8, 0.4)])
+        self.assertEqual([(c.name, c.nets, c.track, c.clearance, c.via, c.drill) for c in r.classes], [("Default", 2, 0.2, 0.2, 0.6, 0.3)])
         self.assertEqual(r.minimums, rules.DEFAULT_MINIMUMS)
 
     def test_an_older_projects_nets_are_listed_in_their_classes(self):
@@ -141,7 +141,7 @@ class Saying(unittest.TestCase):
         lines = words.rules_list(rules.read(None, None, ["A"]), None, None)
         self.assertEqual(lines[0], ("title", "KiCad's default rules (mm)"))
         # (no class sets a pair's sizes: no column for them)
-        self.assertEqual(lines[1][1:], (("Net class", "Nets", "Track", "Clearance", "Via / drill"), (("Default", "1", "0.25", "0.2", "0.8 / 0.4"),)))
+        self.assertEqual(lines[1][1:], (("Net class", "Nets", "Track", "Clearance", "Via / drill"), (("Default", "1", "0.2", "0.2", "0.6 / 0.3"),)))
         self.assertEqual(len(lines), 3)
 
     def test_a_long_class_name_keeps_its_start_and_its_end(self):

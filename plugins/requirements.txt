@@ -1,1 +1,4 @@
 kicad-python>=0.9.3,<0.10
+# The window's toolkit. KiCad 10's own Python brings it and KiCad 11's, a newer one, doesn't. On Linux it is the system's own package
+# (README, What it needs): a wheel there wants libraries the system may not have, and once fetched it would hide that package.
+wxPython>=4.2; sys_platform != "linux" and python_version >= "3.12"

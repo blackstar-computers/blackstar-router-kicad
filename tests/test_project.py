@@ -67,6 +67,8 @@ class Said(unittest.TestCase):
         self.assertIn("with its .kicad_pro.", lines[0])
         self.assertIn("b.kicad_dru isn't sent: it is a link to another file", lines[1])
         self.assertIn("no project file", words.sends("b.kicad_pcb", [], [])[0])
+        self.assertIn("save it in KiCad first", words.sends("b.kicad_pcb", [], [])[0])
+        self.assertNotIn("save it", words.sends("b.kicad_pcb", [".kicad_pro"], [])[0])
 
 
 if __name__ == "__main__":

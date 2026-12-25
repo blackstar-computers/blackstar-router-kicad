@@ -84,7 +84,7 @@ class Client:
     def terms(self):
         return terms(self.versions[0] if not self.drafts else self.versions[1])
 
-    def new_draft(self, t):
+    def new_draft(self, t, cancelled):
         self.drafts.append(t.version)
         raise RouterError(router.TERMS_CHANGED, "The Terms changed.")
 
@@ -227,7 +227,7 @@ class KeepOrAfresh(unittest.TestCase):
         run.terms = terms("2026-12-13")
         run._wait = lambda *a, **k: None
         run.client = types.SimpleNamespace(
-            new_draft=lambda t: "draft",
+            new_draft=lambda t, cancelled: "draft",
             upload=lambda *a, **k: None,
             start=lambda draft, t, options: started.append(options) or types.SimpleNamespace(id="r1", link="https://router.blackstar.inc/r/r1"),
         )
@@ -236,11 +236,11 @@ class KeepOrAfresh(unittest.TestCase):
             run._send([("b.kicad_pcb", b"(kicad_pcb)")], 11)
         self.assertEqual(started, [None, {"routing": "afresh"}])
 
-    def result_line(self, routed):
+    def result_line(self, routed, sent=None):
         from tests import test_apply as t
 
         run, w, _ = run_with(["Don't apply"])
-        run.sent_text = t.SENT
+        run.sent_text = sent or t.SENT
         run.link = "https://router.blackstar.inc/r/x"
         run._routed_board = lambda: routed.encode()
         result, words.result = words.result, lambda r: ("Routed", ["40 connections made"])
@@ -265,6 +265,17 @@ class KeepOrAfresh(unittest.TestCase):
         # (the two lines differ in their opening alone: the refill and the Undos are said the same)
         self.assertEqual(kept[len(words.KEEPS):], afresh[len(words.REPLACES):])
 
+    def test_a_third_undo_is_said_only_where_a_zone_of_the_board_is_filled(self):
+        # Guards: an older KiCad's old fills go first, an Undo step of its own; it makes none on a board with no zone, or with none
+        # filled left as it was. Breaks if the line counts it there: the third Undo takes back the person's own last edit.
+        from tests import test_apply as t
+
+        filled = '(name "GND") (fill yes (thermal_gap 0.5))'
+        self.assertIn("Undo three times", self.result_line(t.ROUTED, t.SENT.replace('(name "GND")', filled)))
+        self.assertIn("Undo twice", self.result_line(t.ROUTED, t.SENT))
+        no_zone = t.SENT[: t.SENT.index("\t(zone")] + ")\n"
+        self.assertIn("Undo twice", self.result_line(t.ROUTED, no_zone))
+
 
 class ApplyPath(unittest.TestCase):
     """Guards the run's own Apply (app.py Run._result and _apply) on stand-ins for KiCad's board API (tests/test_apply.py): the
@@ -277,7 +288,7 @@ class ApplyPath(unittest.TestCase):
 
         run, w, _ = run_with(script)
         run.board = kicad
-        run.kicad = types.SimpleNamespace(ping=kicad.ping)
+        run.kicad = types.SimpleNamespace(ping=kicad.ping, run_action=kicad.run_action)
         run.sent_text = t.SENT
         run.link = "https://router.blackstar.inc/r/x"
         run._routed_board = lambda: t.ROUTED.encode()
@@ -333,6 +344,16 @@ class ApplyPath(unittest.TestCase):
         self.assertEqual(offered[-1], ["Open the result page", "Close"])
         self.assertEqual(w.lines[-1], why)
         self.assertEqual(w.shown[-1], "destroyed")
+
+    def test_a_zone_kicad_changed_is_said_beside_the_copper(self):
+        from tests import test_apply as t
+
+        kicad = self.board()
+        answers = iter([t.SENT, t.SENT, t.ROUTED.replace('(name "GND")', '(name "GND") (priority 1)')])
+        kicad.get_as_string = lambda: next(answers)
+        _, w = self.run_apply(["Apply to board", "Close"], kicad)
+        self.assertEqual(len(w.lines), 2)
+        self.assertIn("KiCad changed the settings of 1 zone here: GND on B.Cu.", w.lines[1])
 
     def test_a_read_back_kicad_doesnt_answer_keeps_the_applied_line(self):
         from tests import test_apply as t

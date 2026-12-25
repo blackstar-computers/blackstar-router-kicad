@@ -83,7 +83,7 @@ class Copper(unittest.TestCase):
         })
         self.assertTrue(c.vias["v-micro"].free)
         self.assertEqual({k: z.teardrop for k, z in c.zones.items()}, {"td-1": True, "z-gnd": False})
-        self.assertEqual(c.footprints["fp-1"], (100_000_000, 50_000_000, "90"))
+        self.assertEqual(c.footprints["fp-1"], (100_000_000, 50_000_000, 90))
         self.assertEqual(c.pad_nets[("fp-1", "2")], "GND")
 
     def test_kicad9_nets_by_number(self):
@@ -259,11 +259,34 @@ class Patterns(unittest.TestCase):
         ch = board.change(board.read(sent), board.read(rewritten))
         self.assertEqual((ch.remove_patterns, ch.tuning_patterns_added), (["tp-1"], 1))
 
+    def test_what_the_router_kept_of_a_pattern_it_took_out_is_named(self):
+        # (a KiCad that takes a pattern off only with all of its copper: Apply removes these with the rest and lays them again)
+        tp = '\t(generated (uuid "tp-1") (type tuning_pattern) (name "Tuning Pattern") (members "t-1" "a-1" "v-through"))\n'
+        sent = board.read(KICAD10.replace("\t(zone (net", tp + "\t(zone (net", 1))
+        routed = board.read("".join(x for x in KICAD10.splitlines(True) if '"t-1"' not in x))
+        ch = board.change(sent, routed)
+        self.assertEqual((ch.remove_patterns, ch.remove_tracks, ch.remove_vias), (["tp-1"], ["t-1"], []))
+        self.assertEqual(ch.kept_in_patterns, {"a-1": sent.tracks["a-1"], "v-through": sent.vias["v-through"]})
+        self.assertEqual(board.change(sent, sent).kept_in_patterns, {})
+
 
 
 class AcrossKiCads(unittest.TestCase):
-    """Guards: what two KiCads may word otherwise never removes or refuses: a tuning pattern is compared by its members, and a
-    zone's outline by its points, arcs included. Breaks if a pattern's other tokens count, or an arc in an outline is skipped."""
+    """Guards: what two KiCads may word otherwise never removes or refuses: a tuning pattern is compared by its members, a
+    zone's outline by its points, arcs included, and a footprint's place by where it is. Breaks if a pattern's other tokens
+    count, an arc in an outline is skipped, or KiCad 11's (transform …) is not read as KiCad 10's (at …)."""
+
+    def test_a_footprints_place_is_one_place_in_kicad_10s_words_and_in_11s(self):
+        # (an open KiCad 11 board, and the routed board as the router hands it back: in KiCad 10's words)
+        for turn, at in (("90", "(at 100 50 90)"), ("-90", "(at 100 50 270)"), ("270", "(at 100 50 -90)"), ("0", "(at 100 50)"), ("360", "(at 100 50 0)")):
+            in_10 = KICAD10.replace("(at 100 50 90)", at)
+            in_11 = KICAD10.replace("(at 100 50 90)", f"(transform (translate 100 50) (rotate {turn}) (scale 1 1))")
+            self.assertEqual(board.change(board.read(in_11), board.read(in_10)).refusals, [], (turn, at))
+        moved = KICAD10.replace("(at 100 50 90)", "(transform (translate 100 50.5) (rotate 90) (scale 1 1))")
+        self.assertIn("The router moved 1 footprint", board.change(board.read(moved), board.read(KICAD10)).refusals[0])
+        # (and no place at all is a footprint the routed board doesn't have, never one that agrees)
+        nowhere = KICAD10.replace("(at 100 50 90)", "(transform (scale 1 1))")
+        self.assertEqual(len(board.change(board.read(nowhere), board.read(KICAD10)).refusals), 1)
 
     def test_a_pattern_worded_otherwise_is_kept(self):
         tp = '\t(generated (uuid "tp-1") (type tuning_pattern) (name "Tuning Pattern") (max_amplitude 1) (members "t-1"))\n'

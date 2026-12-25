@@ -32,7 +32,7 @@ def show(run, st: dict):
         again = run._follow()
         return None if again is None else run._result(again)
     heading, lines = words.result(st["result"])
-    # (the routed board first, so the line beside Apply says what this Apply does: one Undo, or two where KiCad must refill)
+    # (the routed board first, so the line beside Apply says what this Apply does: one Undo, or more where KiCad must refill)
     # (the last state stays while the routed board comes; a state of its own only when that takes a while, never one that appears
     # and goes within a blink: it showed for 0.2 s in a recording. Decided on the window's thread, so it never covers the result)
     fetched = threading.Event()
@@ -62,7 +62,9 @@ def show(run, st: dict):
             webbrowser.open(run.link)
     # (a board whose own tracks and vias the router kept, every one: Apply adds to them, and its line says so, never "replaces")
     kept = bool(sent.tracks or sent.vias) and not (ch.remove_tracks or ch.remove_vias)
-    lines = [*words.figures(lines), applies(ch, kept)]
+    # (a third Undo only where there are fills to take off first: apply._clear)
+    unfills = ch.refill and unfills_first(run) and any(z.filled for z in sent.zones.values())
+    lines = [*words.figures(lines), applies(ch, kept, ch.undo_steps + unfills)]
     # (the routed board drawn over the result's words: what the router laid in colour, the board's own that stay in grey)
     drawing = preview.routed(run.picture, sent, ch)
     if drawing is not None:
@@ -98,6 +100,12 @@ def routed_board(run) -> bytes:
             if run.cancelled.is_set():
                 raise Cancelled() from None
     raise AssertionError("unreachable")
+
+
+def unfills_first(run) -> bool:
+    """Whether the zones' old fills go before the copper is laid: a KiCad that gives a via the net of a fill it is laid into, or
+    one whose version isn't known."""
+    return run.kicad_version is None or run.kicad_version < applying.KEEPS_VIA_NETS_SINCE
 
 
 def apply(run, ch):
@@ -149,9 +157,8 @@ def apply(run, ch):
             ping=run.kicad.ping,
             check=unchanged,
             committed=committed,
-            # (a KiCad that gives a via the net of a fill it is laid into, or one whose version isn't known: the zones'
-            # old fills go first, inside the commit)
-            clear_fills=run.kicad_version is None or run.kicad_version < applying.KEEPS_VIA_NETS_SINCE,
+            act=run.kicad.run_action if unfills_first(run) else None,
+            untunes=run.kicad_version is not None and run.kicad_version >= applying.UNTUNES_SINCE,
         )
     except applying.BoardChanged as e:
         raise RouterError(code=BOARD_CHANGED, message=str(e)) from None
@@ -161,7 +168,8 @@ def apply(run, ch):
         raise RouterError(
             code=APPLY_UNKNOWN,
             message=(
-                f"KiCad didn't confirm the change ({e}). If KiCad is open, look at the board: if its copper changed, Undo takes it back. "
+                f"KiCad didn't confirm the change ({e}). If KiCad is open, look at the board: if its copper changed, Undo takes it "
+                "back, and if its zones are unfilled, press B to fill them. "
                 "If KiCad closed, the file on disk is as it was last saved."
             ),
         ) from None
@@ -171,17 +179,19 @@ def apply(run, ch):
     refill = words.after(ch)
     lines = [words.applied(done.tracks, done.vias, done.removed, done.zones, done.undo_steps, refill)]
     if done.refill_failed:
-        lines = [words.applied_unfilled(done.tracks, done.vias, done.removed, done.refill_failed, refill, done.fills_cleared)]
+        empty = bool(done.unfilled)
+        lines = [words.applied_unfilled(done.tracks, done.vias, done.removed, done.refill_failed, refill, done.fills_cleared, empty)]
     elif done.refill_pending:
-        lines = [words.applied_filling(done.tracks, done.vias, done.removed, refill)]
+        lines = [words.applied_filling(done.tracks, done.vias, done.removed, refill, done.undo_steps)]
     else:
         # (what KiCad holds now, read back and compared with the routed board: never only the numbers asked for. Where KiCad
         # doesn't answer, the copper is still laid, and the line says it wasn't checked)
-        differs, renetted = None, []
+        differs, renetted, rezoned = None, [], []
         try:
             now = boards.read(run.board.get_as_string())
             differs = applying.same_copper(now, run.routed)
             renetted = applying.other_nets(now, run.routed)
+            rezoned = applying.other_zones(now, sent)
         except (ApiError, KiCadGone, OSError, ValueError) as e:
             lines.append(("small", f"The board couldn't be read back to check the copper ({str(e) or type(e).__name__})."))
         if differs and applying.differences(now, run.routed) == (0, 0, len(renetted), len(renetted)):
@@ -199,6 +209,10 @@ def apply(run, ch):
                 f"The board's copper isn't the routed board's ({differs}). "
                 "Undo takes the change back; open the result page to download the routed board."
             )
+        if done.unfilled:
+            lines.append(words.unfilled(done.unfilled))
+        if rezoned:
+            lines.append(words.other_zones(rezoned))
     if ch.tuning_patterns_added:
         lines.append(
             (

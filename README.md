@@ -53,11 +53,13 @@ The plugin is not in KiCad's own plugin repository yet. It installs from its pac
 
 1. Download `blackstar-router-kicad-<version>.zip` from this repository's [latest release](../../releases/latest).
    (Or build it yourself: `python package.py` writes it to `dist/`.)
-2. In KiCad's project window: **Plugin and Content Manager → Install from File…**, and pick the zip.
+2. In KiCad's project window: **Plugin and Content Manager → Install from File…**, and pick the zip. KiCad 11 asks whether to
+   install it anyway: **Yes** (What it needs, below).
 3. Open a board in the PCB editor. The button shows on its toolbar once KiCad has made the plugin's Python environment (the
    first time only, a minute or so).
 
-By hand instead: copy `plugins/` into KiCad's plugin folder as a folder named `inc.blackstar.router`.
+By hand instead: copy `plugins/` into KiCad's plugin folder as a folder named `inc.blackstar.router`. For KiCad 11 the folder
+is under `11.0`.
 
 | System | KiCad's plugin folder |
 |---|---|
@@ -67,8 +69,10 @@ By hand instead: copy `plugins/` into KiCad's plugin folder as a folder named `i
 
 ## What it needs
 
-- **KiCad 10, from 10.0.1.** The plugin uses KiCad's IPC API (kicad-python), which KiCad 10 runs plugins with. KiCad 11,
-  now a release candidate, is not supported yet: the router reads boards up to KiCad 10's format.
+- **KiCad 10, from 10.0.1, or KiCad 11, now a release candidate.** The plugin uses KiCad's IPC API (kicad-python). With KiCad
+  11 it has been run on Linux and not yet on Windows or macOS, so its package is marked for KiCad 10 and KiCad 11's Plugin and
+  Content Manager asks once: *This package version is incompatible with your KiCad version or platform. Are you sure you want to
+  install it anyway?*
 - **The KiCad API switched on.** Preferences → **Plugins** (the Plugins near the end of the list, not the one under PCB
   Editor) → *Enable KiCad API*, then close and reopen the PCB editor. With the API off, KiCad doesn't load the plugin at
   all, and says nothing.
@@ -78,6 +82,9 @@ By hand instead: copy `plugins/` into KiCad's plugin folder as a folder named `i
 - **On Linux, Python's `venv` module.** KiCad makes the plugin its own Python environment the first time it runs. On
   Ubuntu and Debian that module is a package of its own: `sudo apt install python3-venv`. Without it the button never
   appears.
+- **On Linux with KiCad 11, wxPython**, which draws the window. KiCad 10 brings it and KiCad 11 doesn't. On Ubuntu and Debian:
+  `sudo apt install python3-wxgtk4.0`. Without it the button opens no window, and the bell at the end of KiCad's status bar says
+  what to install. On Windows and macOS KiCad 11 fetches it with the plugin.
 - **On macOS behind a network that re-signs HTTPS** (a company proxy): KiCad's macOS Python has no certificates of its
   own, so the plugin checks against certifi's or the system's bundle file, which don't hold your company's. Set
   `SSL_CERT_FILE` to its certificate bundle for KiCad. On Windows and Linux the system's store is used.
@@ -164,9 +171,17 @@ python3 stackup.py board.kicad_pcb --set stackup.json   # set it
 - **A board edited since it was sent is left alone.** The plugin reads the board again right before it applies; if a
   footprint, a pad's net, the outline or the copper changed, nothing is applied and the window says what changed.
 - **What KiCad holds afterwards is read back**, once its refill is done, and compared with the routed board, track for
-  track and via for via. A difference is said with its counts, and a via that ended on another net with where it is.
-- **On a KiCad before 10.0.5**, a via laid into another net's zone fill takes that net. For those versions Apply first
-  clears the zones' old fills, inside the same change, and KiCad's refill fills them again.
+  track and via for via, and each zone's settings with what they were. A difference is said with its counts, a via that ended
+  on another net with where it is, and a zone by its name.
+- **In KiCad 11 the board stays KiCad 11's.** The router works on the KiCad 10 file KiCad 11 exports of it, and Apply lays the
+  copper in the board you have open. Where that export leaves custom rules out, the window says how many: the route was made
+  and checked without them.
+- **On a KiCad before 10.0.7**, a via laid into another net's zone fill takes that net. For those versions Apply first runs
+  KiCad's own Unfill All Zones where a zone is filled, and its refill fills them again. That is one Undo more, three in all, the
+  last for the old fill. Stopped by the Cancel in KiCad's own window, that refill leaves the zones unfilled: the plugin's window
+  says so, and to press B.
+- **In KiCad 10.0.4 and older, Undo takes a zone out of its group** when it undoes a fill, one you made with B as well as the
+  one after Apply.
 
 ## The code
 
@@ -202,15 +217,18 @@ uv run python package.py
 
 - The tests need no KiCad and no router: the client runs against a stand-in router on this computer, and Apply against a
   stand-in for KiCad's board API.
+- `python tests/in_kicad.py 10.0.6 11.0.0-rc1` runs Apply in those KiCads (KiCad's own Docker images), on a board with a zone
+  of every kind of setting, one with no zone and one with teardrops alone, and compares all else the board holds with what it
+  held. Run it after a change to Apply.
 - `BLACKSTAR_ROUTER_HOST` points the plugin at another router for testing: https, or http on this computer alone.
 - `python package.py` builds the package for the Plugin and Content Manager into `dist/` from this folder's files alone.
   The same files make the same bytes. Beside the zip it writes the metadata a plugin repository lists, with the zip's
   size and SHA-256 (`--url` adds the address it is served from).
 
-Apply has been run in real KiCad 10.0.2, 10.0.4, 10.0.6, 10.0.7 and 10.0.9 on Linux, and an earlier build in 10.0.3 on
-macOS. In 10.0.9 on Ubuntu the whole of it was run as a person meets it: the zip installed through the Plugin and Content
-Manager, the toolbar button, a route, Apply. The same was run in 10.0.9 on Windows, with Undo and Redo after it; there the
-window is also drawn in each of its states in CI, with the wxPython KiCad 10 carries on Windows.
+Apply has been run in real KiCad 10.0.1, 10.0.2, 10.0.4 to 10.0.7, 10.0.9 and 11.0.0-rc1 on Linux, and an earlier build in
+10.0.3 on macOS. In 10.0.9 and in 11.0.0-rc1 on Ubuntu the whole of it was run as a person meets it: the zip installed through the Plugin
+and Content Manager, the toolbar button, a route, Apply. The same was run in 10.0.9 on Windows, with Undo and Redo after it; there
+the window is also drawn in each of its states in CI, with the wxPython KiCad 10 carries on Windows.
 
 ## License
 

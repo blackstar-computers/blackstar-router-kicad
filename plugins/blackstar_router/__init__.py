@@ -4,5 +4,5 @@ The plugin's own code: client.py (the router's v1 contract as the plugin calls i
 Neither imports KiCad or a window toolkit, so both are used and tested without either.
 """
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 IDENTIFIER = "inc.blackstar.router"
